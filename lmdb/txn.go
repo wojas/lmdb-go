@@ -87,6 +87,9 @@ type Txn struct {
 	// the Txn: a cycle through the Txn would keep its finalizer from
 	// running.
 	cursors engine.CursorList
+	// emptyPrepared: Prepare ended the transaction, which had nothing to
+	// write, as an empty commit; the Commit that follows returns nil.
+	emptyPrepared bool
 
 	errLogf func(format string, v ...interface{})
 }
@@ -230,6 +233,11 @@ func (txn *Txn) Commit() error {
 
 func (txn *Txn) commit() error {
 	if txn.ended() {
+		if txn.emptyPrepared {
+			// Prepare committed it already (see Prepare).
+			txn.emptyPrepared = false
+			return nil
+		}
 		// mdb_txn_commit(NULL)
 		return errInvalid("mdb_txn_commit")
 	}
@@ -272,6 +280,7 @@ func (txn *Txn) Abort() {
 
 func (txn *Txn) abort() {
 	if txn.ended() {
+		txn.emptyPrepared = false
 		return
 	}
 

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -36,11 +37,29 @@ func TestMain(m *testing.M) {
 //     close (the test kills it there, as a crash would);
 //   - overwrite prints READY, waits for a line on stdin, then commits
 //     overwriteRounds Updates, each overwriting the main DB's key "key"
-//     with overwriteValue(i), and prints RESULT and the first error.
+//     with overwriteValue(i), and prints RESULT and the first error;
+//   - rollback:<id> prints READY, waits for a line on stdin, then rolls
+//     back the commit of transaction id (Env.Rollback), commits key
+//     "helper" = "yes" if that worked, and prints RESULT and the error;
+//     rollback-only:<id> does not commit.
+//
+// A mode with the prefix "nolock-" opens the environment with NoLock.
 func runHelper(mode, path string) int {
+	var flags uint
+	if m, ok := strings.CutPrefix(mode, "nolock-"); ok {
+		mode, flags = m, NoLock
+	}
+	var rollbackID uint64
+	if m, id, ok := strings.Cut(mode, ":"); ok {
+		mode = m
+		var err error
+		if rollbackID, err = strconv.ParseUint(id, 10, 64); err != nil {
+			return 2
+		}
+	}
 	env, err := NewEnv()
 	if err == nil {
-		err = env.Open(path, 0, 0o644)
+		err = env.Open(path, flags, 0o644)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "helper: open:", err)
@@ -67,6 +86,14 @@ func runHelper(mode, path string) int {
 		var err error
 		for i := 0; i < overwriteRounds && err == nil; i++ {
 			err = env.Update(func(txn *Txn) error { return txn.Put(1, []byte("key"), overwriteValue(i), 0) })
+		}
+		fmt.Println("RESULT", err)
+	case "rollback", "rollback-only":
+		fmt.Println("READY")
+		stdin.ReadString('\n')
+		err := env.Rollback(uintptr(rollbackID))
+		if err == nil && mode == "rollback" {
+			err = env.Update(func(txn *Txn) error { return txn.Put(1, []byte("helper"), []byte("yes"), 0) })
 		}
 		fmt.Println("RESULT", err)
 	default:

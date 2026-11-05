@@ -235,7 +235,6 @@ func TestCopyMetasNotNewerThanSnapshot(t *testing.T) {
 				t.Fatal(err)
 			}
 			env.lock.SetTxnID(1)
-			env.writer.hasLastMeta = false
 			v, err, aerr := copyAndRead(t, env, "k")
 			if err != nil || string(v) != "old" || aerr != nil {
 				t.Fatalf("copy: %q, %v, audit %v", v, err, aerr)

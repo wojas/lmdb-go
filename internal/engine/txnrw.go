@@ -8,7 +8,8 @@
 //     transaction sees them because Txn.page looks there first.
 //   - Commit = mdb_txn_commit (commit.go): write named DB records into the
 //     main DB, save the free list, write the dirty pages, sync, write the
-//     meta page, publish the txnid.
+//     meta page, publish the txnid. Prepare (LMDB 1.0's mdb_txn_prepare)
+//     does all but the last two, which a later Commit does.
 //   - Abort = mdb_txn_abort / mdb_txn_end: discard the dirty pages, close
 //     handles of databases created by the transaction, unlock.
 //
@@ -35,8 +36,11 @@ const (
 	txnDirty    uint32 = 0x04 // MDB_TXN_DIRTY: write a meta page even without dirty pages
 	txnSpills   uint32 = 0x08 // MDB_TXN_SPILLS: the txn (or a parent) spilled
 	txnHasChild uint32 = 0x10 // MDB_TXN_HAS_CHILD
+	// txnPrepared is LMDB 1.0's MDB_TXN_PREPARE: Prepare wrote everything
+	// but the meta page; only Commit and Abort are left.
+	txnPrepared uint32 = 0x40
 	// txnBlocked is MDB_TXN_BLOCKED: most operations are illegal.
-	txnBlocked = txnFinished | txnError | txnHasChild
+	txnBlocked = txnFinished | txnError | txnHasChild | txnPrepared
 )
 
 // ErrWriterUnlock wraps the error of the writer lock's unlock at the end of
@@ -180,13 +184,12 @@ func (e *Env) beginWrite() (*Txn, error) {
 	var last uint64
 	var meta format.Meta
 	if e.lockFile {
+		// The meta page mti_txnid names is read every time, as C does: a
+		// rollback (Env.Rollback, of this process or another) lets one
+		// txnid name two snapshots in turn, so a page this process wrote
+		// may not be the newest even when mti_txnid names its txnid.
 		last = e.lock.TxnID()
-		if e.writer.hasLastMeta && e.writer.lastMeta.TxnID == last {
-			// This process wrote the newest meta page.
-			meta = e.writer.lastMeta
-		} else {
-			meta, err = e.readMetaIn(m, int(last&1))
-		}
+		meta, err = e.readMetaIn(m, int(last&1))
 	} else {
 		meta, err = e.pickMetaIn(m)
 		last = meta.TxnID
@@ -359,15 +362,6 @@ func (w *wstate) emptyPghead() format.IDL {
 	return b
 }
 
-// wroteMeta: after mdb_env_write_meta wrote meta and published its txnid,
-// remember it for the next write transaction.
-func (t *Txn) wroteMeta(meta format.Meta) {
-	if t.w.locked {
-		t.env.writer.lastMeta = meta
-		t.env.writer.hasLastMeta = t.env.lockFile
-	}
-}
-
 // closeVanishedHandles: after an abort, with this transaction's own pages
 // dropped so reads see the state it reverts to (whose main DB record is
 // main), close the handles that name a database which does not exist
@@ -474,6 +468,59 @@ func (t *Txn) commitWrite() error {
 		err = uerr
 	}
 	return err
+}
+
+// Prepare is LMDB 1.0's mdb_txn_prepare (mdb.c 1.0 line 4659), the first
+// phase of a two-phase commit, for a top-level write transaction: it
+// writes everything the transaction changed to the data file, synced as a
+// commit syncs it, but not the meta page, which would make the changes the
+// current snapshot. Commit writes that later (the meta phase), Abort gives
+// the changes up. Until then the transaction keeps the writer lock, and
+// every other operation fails with MDB_BAD_TXN (C's MDB_TXN_PREPARE is in
+// MDB_TXN_BLOCKED); a second Prepare returns MDB_TXN_PENDING. Its cursors
+// are closed (mdb_cursors_close). Read transactions see the snapshot it
+// began from until the commit, as during a commit. Prepare and Commit
+// together write exactly what a plain Commit writes. rlmdb's
+// RwTxn::prepare.
+//
+// An active child is committed first, as Commit does. ended reports that
+// the transaction is over: a prepare that fails aborts it (as a failed
+// commit does), and one with nothing to write ends it as an empty commit
+// (nothing written, the writer lock released; err is then only the
+// unlock's, see end), after which Commit and Abort have nothing left to do
+// (C's mdb_txn_commit fails there, rlmdb KNOWN_C_BUGS.md row 61).
+//
+// A nested transaction cannot be prepared: EINVAL, and it is left as it
+// is (its changes are written with its top-level transaction; C would
+// commit it into its parent). EINVAL for a read transaction too, which C
+// would end.
+func (t *Txn) Prepare() (ended bool, err error) {
+	w := t.w
+	if w == nil || w.parent != nil {
+		return false, syscall.EINVAL
+	}
+	switch {
+	case w.flags&txnPrepared != 0:
+		return false, format.TxnPending
+	case w.flags&txnFinished != 0:
+		return true, format.BadTxn
+	}
+	if w.flags&txnHasChild != 0 {
+		if err := w.child.commitWrite(); err != nil {
+			_ = t.end(false)
+			return true, err
+		}
+	}
+	ok, err := t.prepare0()
+	if err != nil {
+		_ = t.end(false)
+		return true, err
+	}
+	if !ok {
+		return true, t.end(true)
+	}
+	w.flags |= txnPrepared
+	return false, nil
 }
 
 // checkUsable is MDB_TXN_BLOCKED -> MDB_BAD_TXN.

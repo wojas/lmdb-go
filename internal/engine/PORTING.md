@@ -17,6 +17,8 @@ repository root the Cargo workspace and vendored the C sources in
 `rust/` tree is `5a2ebd2` of the restructured history. The "Sync with
 rlmdb" sections below list what happened to each commit since; rlmdb's
 BSD commits up to `3df6995` are the BSD port's (branch `stage7-bsd`).
+Ahead of the sync point: rlmdb's two-phase commit (`328d805`,
+`49dc0d6`; "Two-phase commit" below).
 
 ## File map
 
@@ -42,7 +44,8 @@ BSD commits up to `3df6995` are the BSD port's (branch `stage7-bsd`).
 | `cursorput.go` | `core/cursor_put.rs` | done |
 | `split.go` | `core/split.rs` | done |
 | `cursordel.go` | `core/cursor_del.rs` | done |
-| `commit.go` | `core/commit.rs` | done |
+| `commit.go` | `core/commit.rs` | done (with LMDB 1.0's `mdb_txn_prepare`: `Txn.Prepare`) |
+| `rollback.go` | `core/rollback.rs` | done (LMDB 1.0's `mdb_env_rollback`: `Env.Rollback`) |
 | `nested.go` | `core/nested.rs` | done |
 | `spill.go` | `core/spill.rs` | done |
 | `copy.go` | `core/copy.rs` | done, byte-identical to mdb_copy (-c) |
@@ -463,6 +466,18 @@ counts of the API's hot paths are pinned by `lmdb/alloc_test.go`.
   `TestCgoChildAbortAfterEmptiedMain`, `TestCgoSortedMainManyDatabases`
   against C 0.9; the 1.0 format at engine level, with the records of
   rlmdb's `capi_unsorted_main.c` trace of C 1.0).
+* Rows 61 to 64 (two-phase commit, rlmdb `328d805`), as rlmdb: a prepare
+  with nothing to write ends the transaction as an empty commit, after
+  which `Commit` and `Abort` have nothing left to do (row 61; C frees its
+  write transaction twice); `Rollback` refuses (`MDB_CANT_ROLLBACK`,
+  nothing written) when the previous meta page holds no committed
+  snapshot (row 62: after an odd txnid's rollback C takes its own page
+  for one) and while a reader slot pins the txnid (row 63), and publishes
+  the previous txnid once, before the page, and writes the old page back
+  whole after a failed write (row 64). Not in rlmdb's Rust API, which
+  cannot express them: a nested or read transaction's `Prepare` is
+  `EINVAL` with nothing changed (rlmdb aborts the nested one, which its
+  `prepare(self)` consumes; C commits it into its parent).
 * Every KNOWN_C_BUGS.md decision of rlmdb is kept as rlmdb implements it
   (the differential test exercises the cursor-state ones with rlmdb's
   repairs of C's side).
@@ -616,6 +631,18 @@ libraries (`librlmdb` and two `liblmdb` stand-ins) and ship LMDB 1.0's
 | `4cfda85` | a new database's record goes where C's `mdb_dbi_open` puts it | already there (`findOrCreateNamedDB`, `f19cfe7`); comments aligned |
 | `593ddd2` | a nested transaction's abort keeps the handles of its parent's databases | already there (`Txn.hasView`, `e559ba3`, the same test as `TxnDb::is_live_view` plus the table's generation); rlmdb's tests ported (`TestChildAbortKeepsHandlesAfterTheParentEmptiedTheMainDB`, `TestChildAbortClosesTheHandleOfADatabaseOnlyTheChildHad`, `TestChildAbortClosesTheHandleOfADatabaseDeletedElsewhere`; `tests/engine` `TestCgoChildAbortAfterEmptiedMain` against C 0.9) |
 | `c263389` | a main DB out of order, against C 0.9 and C 1.0 | ported: the unsorted-main tests break the order with a comparator changed for one put (`unsortedMain`) and expect the records of its C trace; `tests/engine` `TestCgoSortedMainManyDatabases` (600 databases) against C 0.9 |
+
+## Two-phase commit: rlmdb `328d805`, `49dc0d6` (ahead of the sync point)
+
+LMDB 1.0's two-phase commit, ported before the next sync (the owner chose
+the API, `lmdb/DEVIATIONS.md`). rlmdb's later commits for it (`cbc01d4`
+the write differential, `78bd864` the interop scenario, `efe64c0` docs,
+`9ff9be3` C test programs) come with that sync: they need a newer oracle.
+
+| rlmdb | what | here |
+|---|---|---|
+| `328d805` | `RwTxn::prepare`, `PreparedTxn`, `Environment::rollback`; `write_meta_page` shared by commit and rollback; `WriterState::last_meta` removed; `adopt_txnid` adopts a differing txnid | ported: `Txn.Prepare` (`prepare0` and `writeMeta`, the state flag `txnPrepared`, C's `MDB_TXN_PREPARE`, in `txnBlocked`), `Env.Rollback` (`rollback.go`), `Env.writeMetaPage`, `writerState.lastMeta` removed (a write transaction reads the meta page `mti_txnid` names), `adoptNewestTxnID` takes a differing txnid; `lmdb` `TestPrepare*`, `TestRollback*` (both formats, with and without a lock file, another process's rollback), `tests/lockfile` `TestTwoPhaseWithC` and `TestPreparedProcessKilled` against C 0.9 and C 1.0 |
+| `49dc0d6` | `mdb_txn_prepare` and `mdb_env_rollback` in the C API | its behaviour on handles is the model of package `lmdb` (`Txn.Prepare`, `Env.Rollback`): after the prepare every operation, of the transaction and of its cursors (detached, not freed), fails with `MDB_BAD_TXN`, a second prepare with `MDB_TXN_PENDING`; an empty prepare's `Commit` returns nil |
 
 ## Windows: rlmdb's Windows commits (up to `3df6995`)
 

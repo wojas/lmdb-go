@@ -336,16 +336,18 @@ func (e *Env) adoptNewestTxnIDPinned() error {
 }
 
 // adoptNewestTxnID makes the newest meta page's txnid the in-process
-// committed txnid if it is newer (commits of other processes, without a
-// lock file). The caller holds the in-memory region's writer lock, so no
-// writer of this process (of any handle of the file) rewrites a meta page
-// meanwhile.
+// committed txnid if it differs (without a lock file): a commit of another
+// process, or a rollback of another process (Env.Rollback), after which
+// the newest meta page is older than what this process knows. The caller
+// holds the in-memory region's writer lock, so no writer of this process
+// (of any handle of the file) rewrites a meta page meanwhile. rlmdb's
+// LocalShared::adopt_txnid.
 func (e *Env) adoptNewestTxnID(m *sys.DataMap) (bool, error) {
 	newest, err := e.pickMetaIn(m)
 	if err != nil {
 		return false, err
 	}
-	if newest.TxnID <= e.lock.TxnID() {
+	if newest.TxnID == e.lock.TxnID() {
 		return false, nil
 	}
 	e.lock.SetTxnID(newest.TxnID)

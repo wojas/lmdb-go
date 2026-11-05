@@ -152,11 +152,6 @@ type writerState struct {
 	// for MDB_DUPSORT puts, which outlives transactions; a sub-page made
 	// from a single item of a non-DUPFIXED database inherits it.
 	pbufPad uint16
-	// lastMeta is the meta page this process's last write transaction
-	// wrote: while the lock file still names its txnid it is the newest,
-	// and the next write transaction begins from it without reading it.
-	lastMeta    format.Meta
-	hasLastMeta bool
 	// txn is the top-level write transaction, reused by every one as C
 	// reuses me_txn0 (nil until the first): with it its DB table (me_maxdbs
 	// long; its generation makes reuse O(1)), dirty list and page pool,
@@ -882,7 +877,6 @@ func (e *Env) SetMapSize(size int64) error {
 		return err
 	}
 	defer cur.Release()
-	e.writer.hasLastMeta = false
 	meta, err := e.pickMetaIn(cur)
 	if err != nil {
 		return err

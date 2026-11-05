@@ -26,6 +26,9 @@ func TestMain(m *testing.M) {
 	if mode := os.Getenv("LOCKFILETEST_HELPER"); mode != "" {
 		os.Exit(runHelper(mode))
 	}
+	if env := os.Getenv(preparedHelperEnv); env != "" {
+		os.Exit(runPreparedHelper(env))
+	}
 	os.Exit(m.Run())
 }
 

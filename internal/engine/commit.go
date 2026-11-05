@@ -1,6 +1,8 @@
 // Committing a write transaction: mdb_txn_commit (mdb.c line 3791),
-// mdb_page_flush (line 3394) and mdb_env_write_meta (line 3935) (rlmdb
-// core/commit.rs).
+// mdb_page_flush (line 3394) and mdb_env_write_meta (line 3935), and LMDB
+// 1.0's two-phase commit, which splits _mdb_txn_commit before the meta
+// page write (mdb_txn_prepare, mdb.c 1.0 line 4659; see Txn.Prepare)
+// (rlmdb core/commit.rs).
 //
 // The order matters for crash safety and concurrent readers, and is C's:
 //
@@ -13,6 +15,13 @@
 //     the O_DSYNC descriptor (unless MDB_NOSYNC/MDB_NOMETASYNC): only now
 //     does the new snapshot exist on disk;
 //  6. publish the txnid in the lock file, so new readers pick it up.
+//
+// Steps 1 to 4 are the prepare phase (prepare0, what mdb_txn_prepare
+// does), 5 and 6 the meta phase (writeMeta, what mdb_txn_commit of a
+// prepared transaction does); a plain commit runs both. Between them the
+// transaction keeps the writer lock, and the file holds what a commit
+// that stopped before its meta page write leaves: the new pages, which no
+// meta page refers to.
 //
 // A transaction without dirty pages commits without writing anything.
 
@@ -33,31 +42,47 @@ const commitPages = 64
 const maxWrite = 0x40000000
 
 // commit0 is _mdb_txn_commit for a top-level transaction, up to (not
-// including) mdb_txn_end.
+// including) mdb_txn_end: the prepare phase, then the meta phase. A
+// prepared transaction (Prepare) has only the meta phase left.
 func (t *Txn) commit0() error {
+	if t.w.flags&txnPrepared != 0 {
+		return t.writeMeta()
+	}
+	ok, err := t.prepare0()
+	if !ok || err != nil {
+		return err
+	}
+	return t.writeMeta()
+}
+
+// prepare0 is the prepare phase of _mdb_txn_commit for a top-level
+// transaction: everything before mdb_env_write_meta (steps 1 to 4 of the
+// file comment). It returns false for a transaction without changes,
+// which has nothing to write (C's goto done, an empty commit).
+func (t *Txn) prepare0() (bool, error) {
 	w := t.w
 	if w.flags&(txnFinished|txnError|txnHasChild) != 0 {
-		return format.BadTxn
+		return false, format.BadTxn
 	}
 	// mdb_cursors_close.
 	w.cursors.clear()
 	if w.dirty.isEmpty() && w.flags&(txnDirty|txnSpills) == 0 {
-		return nil
+		return false, nil
 	}
 	if err := t.updateDBRecords(); err != nil {
-		return err
+		return false, err
 	}
 	if err := t.freelistSave(); err != nil {
-		return err
+		return false, err
 	}
 	w.dropPghead()
 	if err := t.pageFlush(); err != nil {
-		return err
+		return false, err
 	}
 	if err := t.env.Sync(false); err != nil {
-		return err
+		return false, err
 	}
-	return t.writeMeta()
+	return true, nil
 }
 
 // updateDBRecords writes the record of each named DB this transaction
@@ -208,35 +233,31 @@ func (t *Txn) writeBatch(f *os.File, bufs [][]byte, pos uint64) error {
 // keep the two in step (OpenBSD: sys.MapNeedsInvalidate, a constant, so
 // this is nothing elsewhere).
 func (t *Txn) invalidateMap(pos uint64, n int) {
+	invalidateMap(t.dmap, pos, n)
+}
+
+// invalidateMap is Txn.invalidateMap through map m.
+func invalidateMap(m *sys.DataMap, pos uint64, n int) {
 	if sys.MapNeedsInvalidate && n > 0 {
-		t.dmap.Invalidate(pos, n)
+		m.Invalidate(pos, n)
 	}
 }
 
-// testHookMetaWrite, if set (tests only), runs in writeMeta just before
-// meta page page is written.
+// testHookMetaWrite, if set (tests only), runs in writeMetaPage just
+// before meta page page is written.
 var testHookMetaWrite func(e *Env, page int)
 
-// writeMeta is mdb_env_write_meta: write the new meta page (txnid % 2)
-// and publish the txnid. A failed write makes the environment unusable
-// (MDB_FATAL_ERROR; later transactions and copies fail with MDB_PANIC),
-// after trying to put the old txnid back so the half-written page is not
-// used. A failed sync after the write (macOS: the F_FULLFSYNC after the
-// O_DSYNC write) is the same failure: the new page is in the file but the
-// commit is not, so it gets the same treatment, where C returns the error
-// and leaves the page (rlmdb KNOWN_C_BUGS.md row 41). The txnid is published
-// only after both succeeded.
+// writeMeta is mdb_env_write_meta for this transaction: write the new
+// meta page (txnid % 2) and publish the txnid. A failed write makes the
+// environment unusable (see writeMetaPage); the txnid is published only
+// after the write and its sync succeeded.
 func (t *Txn) writeMeta() error {
 	e := t.env
-	ps := t.pageSize
 	txnid := t.txnid
 	toggle := int(txnid & 1)
-	flags := e.flags.Load()
 	// Persist any increases of mapsize config. Meta page toggle^1 is the
 	// one this transaction began from.
 	mapsize := max(t.w.baseMapsize, uint64(e.mapSize.Load()))
-	// metab: what to write back if the write or the sync fails.
-	oldLast, oldTxnid, haveOld := e.metaIDsIn(t.dmap, toggle)
 	meta := format.Meta{
 		Magic:    format.Magic,
 		Version:  t.l.DataVersion,
@@ -245,9 +266,14 @@ func (t *Txn) writeMeta() error {
 		LastPgno: t.nextPgno - 1,
 		TxnID:    txnid,
 	}
-	buf := &t.w.metaBuf
-	meta.Write(buf[:])
-	off := int64(toggle*ps + t.l.MetaOffset() + format.MetaMapSize)
+	// metab: what to write back if the write or the sync fails, the new
+	// page with the old mm_last_pg and mm_txnid, as in C.
+	var restore *format.Meta
+	if oldLast, oldTxnid, ok := e.metaIDsIn(t.dmap, toggle); ok {
+		r := meta
+		r.LastPgno, r.TxnID = oldLast, oldTxnid
+		restore = &r
+	}
 	if !e.lockFile {
 		// The in-process stand-in for mti_txnid must not name the page
 		// being rewritten while we write it (noLockSnapshot): the snapshot
@@ -255,11 +281,35 @@ func (t *Txn) writeMeta() error {
 		// already unless another process committed since our last commit.
 		e.lock.SetTxnID(txnid - 1)
 	}
+	if err := e.writeMetaPage(t.dmap, toggle, &meta, restore, &t.w.metaBuf); err != nil {
+		return err
+	}
+	e.lock.SetTxnID(txnid)
+	return nil
+}
+
+// writeMetaPage is mdb_env_write_meta for meta page toggle (0 or 1),
+// whose new contents are meta, through map m (on which the caller holds a
+// reference), with buf as scratch; used by the commit and by Rollback. It
+// writes the page's tail, from mm_mapsize on, through the O_DSYNC
+// descriptor unless the environment has MDB_NOSYNC or MDB_NOMETASYNC
+// (macOS: an F_FULLFSYNC too). If the write or that sync fails, restore
+// (if any) is written over it with the plain descriptor, so that the page
+// in the page cache is not used, and the environment is made unusable
+// (MDB_FATAL_ERROR; later transactions and copies fail with MDB_PANIC). A
+// failed sync after the write is the same failure: the new page is in the
+// file but the commit is not, so it gets the same treatment, where C
+// returns the error and leaves the page (rlmdb KNOWN_C_BUGS.md row 41).
+// Publishing a txnid is the caller's business. rlmdb's write_meta_page.
+func (e *Env) writeMetaPage(m *sys.DataMap, toggle int, meta, restore *format.Meta, buf *[format.MetaSize]byte) error {
+	ps := e.pageSize
+	meta.Write(buf[:])
+	off := int64(toggle*ps + e.layout.MetaOffset() + format.MetaMapSize)
 	if testHookMetaWrite != nil {
 		testHookMetaWrite(e, toggle)
 	}
 	// Write to the SYNC fd unless MDB_NOSYNC/MDB_NOMETASYNC.
-	syncFD := flags&(format.NoSync|format.NoMetaSync) == 0
+	syncFD := e.flags.Load()&(format.NoSync|format.NoMetaSync) == 0
 	f := e.dataFile
 	if syncFD && e.metaFile != nil {
 		f = e.metaFile
@@ -274,21 +324,14 @@ func (t *Txn) writeMeta() error {
 	}
 	if err != nil {
 		// On a failure, the page cache still contains the new data. Write
-		// some old data back, to prevent it from being used. A failed sync
-		// is the same failure: the new meta page is on the file but not
-		// published, and a copy or a later open would take it (C returns
-		// the sync's error and keeps the page, row 41; a failed msync with
-		// MDB_WRITEMAP is MDB_FATAL_ERROR there).
-		if haveOld {
-			meta.LastPgno, meta.TxnID = oldLast, oldTxnid
-			meta.Write(buf[:])
+		// some old data back, to prevent it from being used.
+		if restore != nil {
+			restore.Write(buf[:])
 			_ = sys.WriteAt(e.dataFile, buf[format.MetaMapSize:], off)
 		}
 		e.fatal.Store(true)
 		return err
 	}
-	t.invalidateMap(uint64(toggle*ps), ps)
-	e.lock.SetTxnID(txnid)
-	t.wroteMeta(meta)
+	invalidateMap(m, uint64(toggle*ps), ps)
 	return nil
 }

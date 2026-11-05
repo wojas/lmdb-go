@@ -38,6 +38,27 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
 * `OpError.Unwrap`: `errors.Is` and `errors.As` see the errno of an
   `*OpError`, so `errors.Is(err, NotFound)` holds. In v1 it was false;
   `IsNotFound`, `IsErrno` and the other helpers work as before.
+* Two-phase commit, LMDB 1.0's `mdb_txn_prepare` and `mdb_env_rollback`
+  (rlmdb's `RwTxn::prepare` and `Environment::rollback`), for both
+  formats: `Txn.Prepare() error` and `Env.Rollback(id uintptr) error`.
+  lmdb-go v1 and v2 have neither (v2 only the error codes `TxnPending`
+  and `CantRollback`). `Prepare` does not end the transaction, so it works
+  in `Update`, `UpdateLocked` and `RunTxn`: the operation's return value
+  then decides between the commit and the abort. `Rollback` takes the
+  `uintptr` of `Txn.ID`. Where this differs from C 1.0 (rlmdb's
+  `KNOWN_C_BUGS.md` rows 61 to 64, `rlmdb-capi/README.md`):
+  * a transaction with nothing to write ends at `Prepare` as an empty
+    commit; `Commit` then returns nil (C's frees memory twice, row 61),
+    `ID` 0;
+  * a nested or read transaction cannot be prepared: `EINVAL`, and
+    nothing changes (C commits it into its parent, or ends it);
+  * `Rollback` returns `CantRollback`, writing nothing, while a read
+    transaction uses the snapshot (row 63), and for a second rollback in a
+    row also after an odd txnid (row 62, where C destroys the
+    environment); a failed meta page write puts the old page back whole
+    (row 64); a read-only environment gets `EACCES` (C goes `MDB_PANIC`);
+  * cursors of a prepared transaction are detached, not freed: their
+    operations fail with `BadTxn`, `Close` works.
 
 ## Behaviour that differs
 
