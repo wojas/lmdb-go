@@ -8,8 +8,17 @@ package sys
 import (
 	"io"
 	"os"
+	"runtime"
 	"syscall"
 )
+
+// DSyncNeedsFdatasync reports whether a write through the O_DSYNC
+// descriptor (OpenDSync) needs an Fdatasync to be durable: on every Apple
+// system, where O_DSYNC does not flush the drive cache, so C syncs the
+// meta page it wrote there (mdb_env_write_meta under __APPLE__, mdb.c
+// 0.9.37 line 4051, 1.0 line 4999; rlmdb since 8d89e84 for every Apple
+// target). GOOS=ios builds the darwin files, but runtime.GOOS is "ios".
+const DSyncNeedsFdatasync = runtime.GOOS == "darwin" || runtime.GOOS == "ios"
 
 // ReadAt reads len(buf) bytes at off with pread (on Windows ReadFile with
 // the offset in an OVERLAPPED), retrying on EINTR and short reads; it
