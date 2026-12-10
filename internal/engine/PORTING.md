@@ -18,7 +18,8 @@ repository root the Cargo workspace and vendored the C sources in
 rlmdb" sections below list what happened to each commit since; rlmdb's
 BSD commits up to `3df6995` are the BSD port's (branch `stage7-bsd`).
 Ahead of the sync point: rlmdb's two-phase commit (`328d805`,
-`49dc0d6`; "Two-phase commit" below).
+`49dc0d6`; "Two-phase commit" below), and of `bd52132` the commits the
+ledger names.
 
 ## File map
 
@@ -40,7 +41,9 @@ Ahead of the sync point: rlmdb's two-phase commit (`328d805`,
 | `wcursor.go` | `core/wcursor.rs` | done |
 | `txnrw.go` | `core/txn_rw.rs` | done |
 | `pageops.go` | `core/page_ops.rs` | done |
-| `freelist.go` | `core/freelist.rs` | done (find_oldest: see the ledger) |
+| `freelist.go` | `core/freelist.rs` | done (find_oldest: see the ledger; the feature split-freelist's save) |
+| `feature.go` | `feature.rs` | done (the opt-in features; `split-freelist`) |
+| `variables.go` | `core/env.rs` `Variables`, `set_default_format` | done (`RLMDB_IGNORE_ENV`, `RLMDB_FEATURES`, `RLMDB_DEFAULT_FORMAT`) |
 | `cursorput.go` | `core/cursor_put.rs` | done |
 | `split.go` | `core/split.rs` | done |
 | `cursordel.go` | `core/cursor_del.rs` | done |
@@ -505,6 +508,17 @@ counts of the API's hot paths are pinned by `lmdb/alloc_test.go`.
   until its first commit (`shareRegistration`, rlmdb's
   `Registration::share`). The flag ends in `writeMeta`, so a prepared
   transaction's commit ends it and its prepare does not.
+* The opt-in feature `split-freelist` (rlmdb `251405c`, `04b083c`; not in
+  C): the save splits the pages a transaction freed over records of one
+  page (`saveSplitFreePgs`, `maySplit`), the commit writes both meta
+  pages, both synced also with `MDB_NOMETASYNC` (`writeMeta`,
+  `writeDuplicateMeta`, `writeMetaPage`'s `forceSync`), and `Txn.ID`
+  after `Prepare` is the ID the commit publishes (`commitID`, as rlmdb's
+  C library's `mdb_txn_id`). A pair a dying process left half written is
+  left as it is (`04b083c`). The files are byte for byte rlmdb's
+  (`tests/lockfile` `TestSplitFreelistFilesAsRlmdb`, against rlmdb's
+  `mdb_drop` with `RLMDB_FEATURES`; C audits them); rlmdb's
+  `split_freelist.rs` is ported to `splitfreelist_test.go`.
 * Every KNOWN_C_BUGS.md decision of rlmdb is kept as rlmdb implements it
   (the differential test exercises the cursor-state ones with rlmdb's
   repairs of C's side).

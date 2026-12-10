@@ -74,7 +74,8 @@ BSDs, build them with cgo). Read the API documentation with
   variables (`RLMDB_FEATURES`, `RLMDB_IGNORE_ENV`, the experimental
   `RLMDB_DEFAULT_FORMAT`), with the API of rlmdb's C library:
   `Env.EnableFeature`, `Env.ReadEnvironment`, ... (see
-  [DEVIATIONS.md](lmdb/DEVIATIONS.md)).
+  [DEVIATIONS.md](lmdb/DEVIATIONS.md)). The one feature is
+  `split-freelist`, which keeps a big delete from growing the file.
 * **Sharing.** Go processes share environments with C LMDB 0.9 and 1.0 and
   with rlmdb: writers exclude each other, readers see each other in the
   reader table, and on Linux, FreeBSD and Windows, and on OpenBSD with

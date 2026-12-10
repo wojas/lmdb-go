@@ -18,14 +18,76 @@
 // makes no more changes, reserving record space first (MDB_RESERVE) and
 // filling it in at the end. The port keeps C's exact sequence of
 // operations, which determines which pages end up where.
+//
+// Splitting the pages a transaction frees (split-freelist): not in C LMDB
+// 0.9 or 1.0, the opt-in feature SplitFreelist (feature.go), which changes
+// what mdb_freelist_save and mdb_env_write_meta do (rlmdb freelist.rs,
+// d4dbc84; rlmdb docs/split-freelist-details.md has the full account).
+// A transaction whose freed pages need more than one page of record
+// (maxfree1pg page numbers) saves them in n records of at most one page
+// each, under the consecutive keys T .. T+n-1, where T is its own txnid.
+// Its txnid then becomes P = T + (n &^ 1), the first txnid at or above the
+// last key with the parity of T, and the commit writes its snapshot into
+// both meta pages: under P, and once more under P+1 into the page that
+// held the snapshot before (Txn.writeMeta). The format does not change
+// (the free DB maps txnids to page lists): C reads, reclaims and writes
+// such a free DB as any other. Why it is safe:
+//
+//   - C's reuse rule lets a writer W reuse a record once its key is below
+//     W-1 and below every reader's snapshot. After a split commit the next
+//     writer may reuse every split record, which lists the pages of the
+//     snapshot before the commit. That is safe only because that snapshot
+//     is on no meta page any more: both hold the committed state, as after
+//     two ordinary commits. (With one meta page written, the old snapshot
+//     would stay on the other, and what reads the previous snapshot on
+//     purpose, MDB_PREVSNAPSHOT, the tools' -v, a rollback, could read
+//     pages a later writer overwrote.)
+//   - The keys are unique: records this transaction loaded for reuse
+//     (pghead) are written back under keys of at most pglast, below T;
+//     every split key is at most P; later transactions get txnids above
+//     P+1.
+//   - All keys are at least T, so a reader of a snapshot before this
+//     commit keeps every split record from reuse, as always.
+//   - P has the parity of T, so the first meta write goes to the page the
+//     previous commit did not use, and the snapshot before stays intact
+//     until the commit is on disk; P+1 then replaces it. Both writes are
+//     synced also with MDB_NOMETASYNC (not with MDB_NOSYNC).
+//   - The transaction's txnid changes to P only after the last put into
+//     the free DB, so the save reclaims only records below T-1.
+//
+// A transaction whose freed pages fit one page saves them as C does, as
+// does one whose txnids would come within splitIDMargin of the end of
+// the range (once a save has split, it fails with EOVERFLOW instead of
+// falling back).
 
 package engine
 
 import (
 	"encoding/binary"
+	"math"
+	"syscall"
 
 	"github.com/PowerDNS/lmdb-go/internal/format"
 )
+
+// splitIDMargin is how far below the end of the txnid range the txnid of
+// the writer after a split commit must stay for the commit to split:
+// above 2^64-16 C 1.0's per-writer work id ((txnid | 15) + 1, mdb.c 1.0
+// line 3399) wraps to 0, which would let that writer change committed
+// pages in place; and the highest txnid marks a free reader slot.
+const splitIDMargin = 16
+
+// maySplit reports whether a transaction with txnid txnid may split its
+// freed pages over n records: the writer after its commit,
+// txnid + (n | 1) + 1, stays splitIDMargin below the end of the range.
+func maySplit(txnid uint64, n int) bool {
+	ids := uint64(n) | 1
+	if ids > math.MaxUint64-1-splitIDMargin {
+		return false
+	}
+	ids += 1 + splitIDMargin
+	return txnid <= math.MaxUint64-ids
+}
 
 // txnidKey reads a free DB key (a native txnid_t).
 func txnidKey(key []byte) (uint64, error) {
@@ -388,14 +450,34 @@ func (t *Txn) ovpageFree(mc cref, pgno uint64) error {
 // transaction and what is left of pghead into the free DB. Called by
 // commit. The cursor is tracked (C uses an untracked one,
 // KNOWN_C_BUGS.md row 11).
+//
+// With the feature split-freelist the pages this transaction freed may go
+// into several records (see the file comment); the transaction's txnid is
+// then its first meta page's, P, and wstate.splitFrom the one it began
+// with.
 func (t *Txn) freelistSave() error {
+	split := t.env.HasFeature(SplitFreelist)
+	txnid := t.txnid
+	commitID := txnid
 	slot := t.openSlot(format.FreeDBI, true)
-	err := t.freelistSave0(mainRef(slot))
+	err := t.freelistSave0(mainRef(slot), split, &commitID)
 	t.closeSlot(slot)
-	return err
+	if err != nil {
+		return err
+	}
+	// Nothing allocates from the free DB any more: the txnid becomes
+	// commitID.
+	if commitID != txnid {
+		t.w.splitFrom = txnid
+		t.txnid = commitID
+	}
+	return nil
 }
 
-func (t *Txn) freelistSave0(mc cref) error {
+// freelistSave0 is the loop of mdb_freelist_save. split: the feature
+// split-freelist is on; commitID is the txnid of the first meta page, the
+// transaction's own unless the pages it freed were split.
+func (t *Txn) freelistSave0(mc cref, split bool, commitID *uint64) error {
 	w := t.w
 	// pghead can grow and shrink during this call; pglast and freePgs can
 	// only grow.
@@ -442,6 +524,37 @@ func (t *Txn) freelistSave0(mc cref) error {
 			totalRoom, headRoom = 0, 0
 			if err := t.delAt(mc, 0); err != nil {
 				return err
+			}
+		}
+		if split {
+			if freecnt == 0 && len(w.freePgs) > 0 {
+				// Touch the last page of the free DB before deciding: the
+				// pages that frees may make one record too big.
+				if err := t.pageSearchModify(mc, nil, psLast); err != nil && err != format.NotFound {
+					return err
+				}
+			}
+			// Split only where one record would need more than a page and
+			// the txnids stay clear of the end of the range. Write all
+			// records again if the list grew since; split a single record
+			// that grew past one page while it was written.
+			n := (len(w.freePgs) + maxfree1pg - 1) / maxfree1pg
+			started := *commitID != txnid
+			if n > 1 && (freecnt < len(w.freePgs) || !started) {
+				if maySplit(txnid, n) {
+					var err error
+					if freecnt, *commitID, err = t.saveSplitFreePgs(mc, maxfree1pg); err != nil {
+						return err
+					}
+					continue
+				}
+				// Once split, never save one record instead: the split
+				// records would stay and list the pages twice.
+				// (Unreachable: it needs the list to grow by records after
+				// the first pass, at the end of the txnid range.)
+				if started {
+					return syscall.EOVERFLOW
+				}
 			}
 		}
 		// Save the IDL of pages freed by this txn, to a single record.
@@ -583,4 +696,47 @@ func (t *Txn) freelistSave0(mc cref) error {
 		}
 		err = rec(true)
 	}
+}
+
+// saveSplitFreePgs saves the pages this transaction freed in records of
+// at most maxfree page numbers (one page each), under the keys from the
+// transaction's txnid T up (feature split-freelist, see the file
+// comment). It returns how many pages were saved and the txnid of the
+// first meta page, T + (n &^ 1) for n records (the commit publishes one
+// more). rlmdb's save_split_free_pgs.
+//
+// The full records come first, so that a pass after the list grew
+// rewrites them in place and only the last one grows. The lowest page
+// numbers go under the lowest key: that record is read first, and
+// mdb_page_alloc prefers low pages. A put may append to the list (when it
+// touches a page of the free DB), never change the entries sorted before
+// it, so each record is filled in right after its put; the caller comes
+// back if the list grew.
+func (t *Txn) saveSplitFreePgs(mc cref, maxfree int) (int, uint64, error) {
+	w := t.w
+	txnid := t.txnid
+	w.freePgs.Sort()
+	// As for a single record: a page in the list twice would be handed out
+	// twice (rlmdb KNOWN_C_BUGS.md row 50).
+	if !w.freePgs.IsSortedDesc() {
+		return 0, 0, format.Corrupted
+	}
+	freecnt := len(w.freePgs)
+	n := uint64((freecnt + maxfree - 1) / maxfree)
+	id := txnid
+	for end := freecnt; end > 0; id++ {
+		size := min(end, maxfree)
+		if _, err := t.putAt(mc, txnidBytes(&w.saveKey, id), putReserve((size+1)*8), format.Reserve); err != nil {
+			return 0, 0, err
+		}
+		out, err := t.dataLocBytes(mc)
+		if err != nil {
+			return 0, 0, err
+		}
+		if !w.freePgs[end-size : end].EncodeInto(out) {
+			return 0, 0, format.Corrupted
+		}
+		end -= size
+	}
+	return freecnt, txnid + (n &^ 1), nil
 }

@@ -90,7 +90,13 @@ type wstate struct {
 	// baseMapsize is mm_mapsize of the meta page the transaction began
 	// from.
 	baseMapsize uint64
-	dropped     []droppedDBI
+	// splitFrom is the txnid a top-level transaction began with if the
+	// free-list save split the pages it freed over several records and
+	// the transaction commits under a higher txnid (feature
+	// split-freelist, saveSplitFreePgs); 0 otherwise (no write
+	// transaction has txnid 0).
+	splitFrom uint64
+	dropped   []droppedDBI
 	// dirty is mt_u.dirty_list.
 	dirty *dirtyPages
 	// spilled is mt_spill_pgs.
@@ -238,6 +244,7 @@ func (e *Env) beginWrite() (*Txn, error) {
 	w.baseMain = meta.DBs[format.MainDBI]
 	w.hasBaseMain = true
 	w.baseMapsize = meta.MapSize
+	w.splitFrom = 0
 	clear(w.dropped)
 	w.dropped = w.dropped[:0]
 	w.parents, w.parent, w.child, w.cursorBackup = nil, nil, nil, nil

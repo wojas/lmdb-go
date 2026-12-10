@@ -18,7 +18,7 @@ import (
 )
 
 // testFeature is the feature of this build the tests use.
-const testFeature = "test-feature"
+const testFeature = "split-freelist"
 
 // clearFeatureVariables unsets rlmdb's variables and the process default
 // for the test, and restores them after it.
@@ -124,7 +124,7 @@ func TestFeatures_list(t *testing.T) {
 	if err != nil || state != FeatureOff || state.String() != "off" {
 		t.Fatal(state, err)
 	}
-	for _, name := range []string{"no-such-feature", "", "Test-Feature", testFeature + "\xff", testFeature + " ", "-" + testFeature} {
+	for _, name := range []string{"no-such-feature", "", "Split-Freelist", testFeature + "\xff", testFeature + " ", "-" + testFeature} {
 		_, err := FeatureDefault(name)
 		wantOpErr(t, err, "rlmdb_feature_default", UnknownFeature)
 		if !IsErrno(err, UnknownFeature) {
@@ -249,7 +249,7 @@ func TestEnv_ReadEnvironment(t *testing.T) {
 		t.Fatal("empty")
 	}
 	// A typo fails Open, before any file is made.
-	t.Setenv(FeaturesEnvVar, testFeature+",tset-feature")
+	t.Setenv(FeaturesEnvVar, testFeature+",splt-freelist")
 	for _, setup := range []int{plain, enable} {
 		_, err := openWith(t, setup)
 		wantOpErr(t, err, "mdb_env_open", UnknownFeature)
@@ -310,5 +310,83 @@ func mustOK(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// splitIDs are the IDs of a write transaction that deletes 1000 values of
+// 2000 bytes (two overflow pages each at 1 KiB pages) with split-freelist
+// on or off: before is Txn.ID while it is open, prepared after Prepare,
+// after the last txnid of Env.Info after the commit; and the error of
+// Rollback of prepared then.
+func splitIDs(t *testing.T, split bool) (before, prepared, after uintptr, rollback error) {
+	t.Helper()
+	env, err := NewEnv()
+	mustOK(t, err)
+	defer env.Close()
+	mustOK(t, env.ReadEnvironment(false))
+	mustOK(t, env.SetFormat(V10))
+	mustOK(t, env.SetPageSize(1024))
+	mustOK(t, env.SetMapSize(16<<20))
+	if split {
+		mustOK(t, env.EnableFeature(testFeature))
+	}
+	mustOK(t, env.Open(t.TempDir(), testFlags(NoSync), 0o644))
+	key := func(k int) []byte { return []byte{byte(k >> 8), byte(k)} }
+	value := make([]byte, 2000)
+	mustOK(t, env.Update(func(txn *Txn) error {
+		for k := range 1000 {
+			if err := txn.Put(DBI(1), key(k), value, 0); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	mustOK(t, env.Update(func(txn *Txn) error {
+		for k := range 1000 {
+			if err := txn.Del(DBI(1), key(k), nil); err != nil {
+				return err
+			}
+		}
+		before = txn.ID()
+		if err := txn.Prepare(); err != nil {
+			return err
+		}
+		prepared = txn.ID()
+		return nil
+	}))
+	info, err := env.Info()
+	mustOK(t, err)
+	after = uintptr(info.LastTxnID)
+	for range 2 {
+		// The next write transaction follows the ID published.
+		mustOK(t, env.Update(func(txn *Txn) error {
+			if txn.ID() != after+1 {
+				t.Errorf("next writer %d, want %d", txn.ID(), after+1)
+			}
+			return nil
+		}))
+	}
+	return before, prepared, after, env.Rollback(prepared)
+}
+
+// TestFeature_splitFreelist: a transaction that frees over 1000 pages
+// saves them in records of about 120 page numbers (one 1 KiB page each)
+// and commits under a higher ID (the second of the two meta pages it
+// writes, of the other parity than the one it began with); Txn.ID reports
+// that ID after Prepare, it is the one published, and the commit cannot
+// be rolled back. Without the feature the ID does not change. (rlmdb's
+// capi_features.c, test_split_freelist; internal/engine has the rest.)
+func TestFeature_splitFreelist(t *testing.T) {
+	clearFeatureVariables(t)
+	before, prepared, after, rollback := splitIDs(t, false)
+	if prepared != before || after != before || rollback != nil {
+		t.Fatalf("without the feature: %d, %d, %d, %v", before, prepared, after, rollback)
+	}
+	before, prepared, after, rollback = splitIDs(t, true)
+	if prepared <= before || (prepared-before)%2 != 1 || after != prepared {
+		t.Fatalf("with the feature: %d, %d, %d", before, prepared, after)
+	}
+	if !IsErrno(rollback, CantRollback) {
+		t.Fatalf("Rollback of a split commit: %v", rollback)
 	}
 }

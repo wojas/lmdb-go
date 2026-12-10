@@ -105,8 +105,10 @@ func (t *Txn) ReadOnly() bool { return t.w == nil }
 func (t *Txn) IsReset() bool { return t.w == nil && t.state == txnReset }
 
 // ID is mdb_txn_id: the transaction id; for a read transaction the id of
-// the snapshot it reads (0 after Reset).
-func (t *Txn) ID() uint64 { return t.txnid }
+// the snapshot it reads (0 after Reset). After Prepare it is the txnid the
+// commit publishes, which the free-list save may have raised (feature
+// split-freelist, commitID), as rlmdb's C library reports it.
+func (t *Txn) ID() uint64 { return t.commitID() }
 
 // Env is the environment of the transaction (mdb_txn_env).
 func (t *Txn) Env() *Env { return t.env }

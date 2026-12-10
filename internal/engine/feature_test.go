@@ -129,7 +129,7 @@ func TestFeatureProgramWinsOverTheVariable(t *testing.T) {
 }
 
 func TestFeatureRequests(t *testing.T) {
-	f := TestFeature
+	f := SplitFreelist
 	var r FeatureRequests
 	if on, asked := r.Requested(f); on || asked || r.Enabled(f) {
 		t.Fatal("asked for nothing")
@@ -172,18 +172,18 @@ func TestFeaturesOfThisBuild(t *testing.T) {
 	if _, err := LookupFeature("no-such-feature"); !errors.Is(err, format.UnknownFeature) {
 		t.Fatal(err)
 	}
-	if TestFeature.Default() != FeatureOff {
-		t.Fatal(TestFeature.Default())
+	if SplitFreelist.Default() != FeatureOff {
+		t.Fatal(SplitFreelist.Default())
 	}
-	if got := FeatureVersionList(); got != "test-feature" {
+	if got := FeatureVersionList(); got != "split-freelist" {
 		t.Fatal(got)
 	}
-	set, err := resolveFeatures(FeatureRequests{}, "test-feature", true)
-	if err != nil || !set.has(TestFeature) {
+	set, err := resolveFeatures(FeatureRequests{}, "split-freelist", true)
+	if err != nil || !set.has(SplitFreelist) {
 		t.Fatal(set, err)
 	}
 	set, err = resolveFeatures(FeatureRequests{}, "", false)
-	if err != nil || set.has(TestFeature) {
+	if err != nil || set.has(SplitFreelist) {
 		t.Fatal(set, err)
 	}
 }

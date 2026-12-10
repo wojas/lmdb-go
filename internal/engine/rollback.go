@@ -156,7 +156,7 @@ func (e *Env) Rollback(txnid uint64) error {
 		TxnID:    txnid & 1,
 	}
 	var buf [format.MetaSize]byte
-	if err := e.writeMetaPage(m, newest, &rolledBack, &current, &buf); err != nil {
+	if err := e.writeMetaPage(m, newest, &rolledBack, &current, &buf, false); err != nil {
 		e.lock.SetTxnID(published)
 		return err
 	}

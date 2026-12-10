@@ -1026,16 +1026,16 @@ func (e *Env) FailNextMetaSync(errno syscall.Errno) { e.metaSyncFault.Store(int3
 func (e *Env) AfterNextMetaWrite(hook func()) { e.metaWriteHook.Store(&hook) }
 
 // injectedMetaSyncError runs the hook of AfterNextMetaWrite, then returns
-// the failure FailNextMetaSync asked for; each once.
+// the failure FailNextMetaSync asked for before this write; each once. A
+// failure the hook asks for applies to the next meta page write (a commit
+// that split the pages it freed writes two, Txn.writeMeta).
 func (e *Env) injectedMetaSyncError() error {
+	fault := e.metaSyncFault.Swap(0)
 	if hook := e.metaWriteHook.Swap(nil); hook != nil {
 		(*hook)()
 	}
-	if e.metaSyncFault.Load() == 0 {
-		return nil
-	}
-	if errno := e.metaSyncFault.Swap(0); errno != 0 {
-		return syscall.Errno(errno)
+	if fault != 0 {
+		return syscall.Errno(fault)
 	}
 	return nil
 }

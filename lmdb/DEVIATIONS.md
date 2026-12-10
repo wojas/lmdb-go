@@ -45,7 +45,16 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   calls `Env.ReadEnvironment(false)` or `RLMDB_IGNORE_ENV` is set, and a
   setuid or setgid process reads none; a feature name `Open` does not know
   in `RLMDB_FEATURES` fails it with `UnknownFeature` before any file is
-  touched. `VersionString` lists the features of the build.
+  touched. `VersionString` lists the features of the build. The one
+  feature is rlmdb's `split-freelist` (off by default): a transaction that
+  frees more pages than one page of free-list record holds (about 500 at
+  4 KiB pages) saves them in several records of one page each instead of
+  one record that needs a contiguous run of pages, so that a big delete
+  does not grow the file or fail with `MapFull`. Such a commit takes a
+  higher ID than the transaction had (`Txn.ID` after `Prepare` reports
+  it), writes both meta pages, synchronously also with `NoMetaSync`, and
+  cannot be rolled back (`Rollback` returns `CantRollback`); the files
+  stay C's format (rlmdb's `docs/split-freelist.md`).
 * `Env.SetPageSize(int) error`: the page size of a new LMDB 1.0
   environment (C 1.0's `mdb_env_set_pagesize`, rlmdb's
   `rlmdb_env_set_pagesize`); `EINVAL` at `Open` for an LMDB 0.9 one.

@@ -316,7 +316,7 @@ func TestVersion_Implementation(t *testing.T) {
 	if maj != 0 || min != 9 || patch != 90 {
 		t.Errorf("Version() = %d.%d.%d, want 0.9.90", maj, min, patch)
 	}
-	const want = "LMDB 0.9.90: (lmdb-go, Go port of rlmdb; features: test-feature)"
+	const want = "LMDB 0.9.90: (lmdb-go, Go port of rlmdb; features: split-freelist)"
 	if str != want || VersionString() != want {
 		t.Errorf("version string = %q / %q, want %q", str, VersionString(), want)
 	}

@@ -74,11 +74,27 @@ func (d FeatureDefault) marker() string {
 type Feature uint8
 
 const (
-	// TestFeature is "test-feature": it changes nothing. A placeholder
-	// that lets programs and tests exercise the mechanism until the first
-	// real feature exists (rlmdb 2433767 had the same); it is removed
-	// then.
-	TestFeature Feature = iota
+	// SplitFreelist is "split-freelist" (off by default): a write
+	// transaction that frees many pages saves them in several free-list
+	// records of at most one page each, instead of one big record
+	// (freelist.go, saveSplitFreePgs; rlmdb docs/split-freelist.md).
+	//
+	// C LMDB saves the pages a transaction freed as one record, 8 bytes
+	// per page, which needs a contiguous run of overflow pages: deleting
+	// 4 GB of data with 4 KiB pages frees about a million pages, whose
+	// record of 8 MB needs about 2,000 pages in a row. The free list
+	// rarely has such a run, so the file grows for it, and a transaction
+	// that only deletes data can fail with MDB_MAP_FULL.
+	//
+	// What changes for the program: a transaction that splits its record
+	// commits under a higher txnid than it had while it was open (each
+	// record takes one, and the commit writes its snapshot into both meta
+	// pages under two consecutive ones; Txn.ID after Prepare reports the
+	// one it publishes); such a commit cannot be rolled back
+	// (Env.Rollback refuses it); and both of its meta page writes are
+	// synchronous, also with MDB_NOMETASYNC (not with MDB_NOSYNC). The
+	// files keep their format: C LMDB reads and writes them.
+	SplitFreelist Feature = iota
 )
 
 // FeatureInfo is a feature of this build as Features lists it.
@@ -92,7 +108,7 @@ type FeatureInfo struct {
 // featureTable holds the features of this build, each at the index of its
 // Feature value.
 var featureTable = [...]FeatureInfo{
-	TestFeature: {Name: "test-feature", Default: FeatureOff},
+	SplitFreelist: {Name: "split-freelist", Default: FeatureOff},
 }
 
 // The states are bit sets over the features.

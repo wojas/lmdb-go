@@ -114,6 +114,7 @@ func (t *Txn) beginNested() (*Txn, error) {
 	cw.cursors = a
 	cw.baseMain, cw.hasBaseMain = format.DB{}, false
 	cw.baseMapsize = pw.baseMapsize
+	cw.splitFrom = 0
 	clear(cw.dropped)
 	cw.dropped = cw.dropped[:0]
 	cw.parents = parents

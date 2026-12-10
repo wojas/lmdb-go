@@ -40,6 +40,15 @@ import (
 //		return coordinator.Vote(id) // nil: committed; error: aborted
 //	})
 //
+// After Prepare, ID is the ID the commit publishes, the one Rollback
+// takes.  With the opt-in feature split-freelist (Env.EnableFeature) it
+// can be higher than the ID the transaction had before: a transaction that
+// freed many pages saves them in several free-list records, one ID each,
+// and commits under a higher ID.  Only Prepare decides this, so a program
+// that needs the ID its commit publishes reads it after Prepare; such a
+// commit cannot be rolled back, so a program that needs the undo aborts
+// when the ID rose (returns an error from the operation above).
+//
 // A transaction with nothing to write ends at Prepare as an empty commit:
 // nothing is written, the writer lock is released, ID returns 0 and Commit
 // returns nil.  A Prepare that fails (ENOSPC, EIO) aborts the transaction.
@@ -71,7 +80,8 @@ func (txn *Txn) Prepare() error {
 }
 
 // Rollback undoes the most recent commit of the environment, the
-// transaction whose ID is id (Txn.ID before the commit), so that the
+// transaction whose ID is id (Txn.ID after Prepare, which is the ID the
+// transaction had all along unless split-freelist raised it), so that the
 // snapshot before it is the current one again.  It exists for two-phase
 // commit protocols: when the local transaction has committed but another
 // participant that had prepared fails to commit, the local commit is taken
@@ -85,6 +95,9 @@ func (txn *Txn) Prepare() error {
 // data as id's (the same database records and last page), where a
 // rollback would change nothing: C rolls back to the same data and
 // reports success, which a two-phase commit would take for an undo.
+// That is how a commit that split its freed pages over several free-list
+// records (the opt-in feature split-freelist, see Prepare) leaves the
+// meta pages, so such a commit cannot be rolled back.
 // Once rolled back, the pages of that commit are free again and the next
 // commit gets id again.  A DBI the rolled-back transaction created stays
 // open but names a database that does not exist; using it fails with

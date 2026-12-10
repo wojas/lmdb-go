@@ -179,7 +179,7 @@ func TestDefaultFormatNeverAppliesToExistingFiles(t *testing.T) {
 }
 
 // featureOn opens a new environment with opts and returns whether
-// test-feature is on in it.
+// split-freelist is on in it.
 func featureOn(t *testing.T, opts Options) (bool, error) {
 	t.Helper()
 	env, err := openNew(t, opts)
@@ -187,10 +187,10 @@ func featureOn(t *testing.T, opts Options) (bool, error) {
 		return false, err
 	}
 	defer env.Close()
-	return env.HasFeature(TestFeature), nil
+	return env.HasFeature(SplitFreelist), nil
 }
 
-// wantFeature checks that test-feature is on (want) with opts.
+// wantFeature checks that split-freelist is on (want) with opts.
 func wantFeature(t *testing.T, opts Options, want bool, what string) {
 	t.Helper()
 	on, err := featureOn(t, opts)
@@ -199,11 +199,11 @@ func wantFeature(t *testing.T, opts Options, want bool, what string) {
 	}
 }
 
-// enabled and disabled are requests for test-feature.
+// enabled and disabled are requests for split-freelist.
 var enabled, disabled = func() (FeatureRequests, FeatureRequests) {
 	var on, off FeatureRequests
-	on.Enable(TestFeature)
-	_ = off.Disable(TestFeature)
+	on.Enable(SplitFreelist)
+	_ = off.Disable(SplitFreelist)
 	return on, off
 }()
 
@@ -217,13 +217,13 @@ func TestFeatureRequestsAtOpen(t *testing.T) {
 func TestFeatureVariableIsReadOnlyOnRequest(t *testing.T) {
 	clearVariables(t)
 	read := Options{ReadEnvironment: true}
-	t.Setenv(FeaturesEnv, "test-feature")
+	t.Setenv(FeaturesEnv, "split-freelist")
 	wantFeature(t, Options{}, false, "not read")
 	wantFeature(t, read, true, "read")
 	// Read at every open; the last entry wins.
-	t.Setenv(FeaturesEnv, "test-feature, -test-feature")
+	t.Setenv(FeaturesEnv, "split-freelist, -split-freelist")
 	wantFeature(t, read, false, "on, off")
-	t.Setenv(FeaturesEnv, "-test-feature\ttest-feature")
+	t.Setenv(FeaturesEnv, "-split-freelist\tsplit-freelist")
 	wantFeature(t, read, true, "off, on")
 	t.Setenv(FeaturesEnv, "")
 	wantFeature(t, read, false, "empty")
@@ -233,15 +233,15 @@ func TestFeatureVariableIsReadOnlyOnRequest(t *testing.T) {
 
 func TestFeatureProgramWinsAtOpen(t *testing.T) {
 	clearVariables(t)
-	t.Setenv(FeaturesEnv, "test-feature")
+	t.Setenv(FeaturesEnv, "split-freelist")
 	wantFeature(t, Options{ReadEnvironment: true, Features: disabled}, false, "disabled over the variable")
-	t.Setenv(FeaturesEnv, "-test-feature")
+	t.Setenv(FeaturesEnv, "-split-freelist")
 	wantFeature(t, Options{ReadEnvironment: true, Features: enabled}, true, "enabled over the variable")
 }
 
 func TestFeatureBadVariableFailsTheOpenBeforeAnyFile(t *testing.T) {
 	clearVariables(t)
-	t.Setenv(FeaturesEnv, "test-feature,tset-feature")
+	t.Setenv(FeaturesEnv, "split-freelist,splt-freelist")
 	for _, req := range []FeatureRequests{{}, enabled} {
 		dir := t.TempDir()
 		_, err := openAt(t, dir, Options{ReadEnvironment: true, Features: req})
@@ -258,7 +258,7 @@ func TestFeatureBadVariableFailsTheOpenBeforeAnyFile(t *testing.T) {
 	}
 	// An open that does not read it is not affected.
 	wantFeature(t, Options{}, false, "not read")
-	t.Setenv(FeaturesEnv, "-test-feature,test-feature\xff")
+	t.Setenv(FeaturesEnv, "-split-freelist,split-freelist\xff")
 	_, err := openNew(t, Options{ReadEnvironment: true})
 	expectErr(t, err, format.UnknownFeature, "not UTF-8")
 }
@@ -266,7 +266,7 @@ func TestFeatureBadVariableFailsTheOpenBeforeAnyFile(t *testing.T) {
 func TestFeatureIgnoreEnvBlocksTheVariable(t *testing.T) {
 	clearVariables(t)
 	read := Options{ReadEnvironment: true}
-	t.Setenv(FeaturesEnv, "test-feature")
+	t.Setenv(FeaturesEnv, "split-freelist")
 	t.Setenv(IgnoreEnv, "1")
 	wantFeature(t, read, false, "ignored")
 	// A bad variable is not even looked at.
@@ -275,7 +275,7 @@ func TestFeatureIgnoreEnvBlocksTheVariable(t *testing.T) {
 	// The program's requests still count.
 	wantFeature(t, Options{ReadEnvironment: true, Features: enabled}, true, "requested")
 	// Empty means unset.
-	t.Setenv(FeaturesEnv, "test-feature")
+	t.Setenv(FeaturesEnv, "split-freelist")
 	t.Setenv(IgnoreEnv, "")
 	wantFeature(t, read, true, "RLMDB_IGNORE_ENV empty")
 }

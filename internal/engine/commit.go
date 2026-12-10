@@ -18,6 +18,13 @@
 //  7. with MDB_PREVSNAPSHOT, share the exclusive lock and clear the flag
 //     (Env.endPrevSnapshot).
 //
+// A commit that split the pages it freed over several free-list records
+// (feature split-freelist, see freelist.go) does steps 5 and 6 twice: its
+// meta page under its txnid P, synced also with MDB_NOMETASYNC; then the
+// same snapshot once more under P+1 into the other meta page, synced too,
+// so that the two meta pages hold consecutive txnids and both describe
+// the committed state, as after two ordinary commits (Txn.writeMeta).
+//
 // Steps 1 to 4 are the prepare phase (prepare0, what mdb_txn_prepare
 // does), 5 to 7 the meta phase (writeMeta, what mdb_txn_commit of a
 // prepared transaction does); a plain commit runs both. Between them the
@@ -253,12 +260,37 @@ var testHookMetaWrite func(e *Env, page int)
 // meta page (txnid % 2) and publish the txnid. A failed write makes the
 // environment unusable (see writeMetaPage); the txnid is published only
 // after the write and its sync succeeded.
+//
+// The txnid is the one the transaction commits as: its own, or a higher
+// one P of the same parity if the free-list save split the pages it freed
+// (feature split-freelist, freelist.go). Such a commit (rlmdb
+// RwTxn::write_meta):
+//
+//  1. writes its meta page under P through the synchronous descriptor,
+//     also with MDB_NOMETASYNC;
+//  2. publishes P;
+//  3. writes the same snapshot once more, under P+1, into the other meta
+//     page (the one that held the snapshot it began from), synced too;
+//  4. publishes P+1.
+//
+// The order matters: P is published before the other page is rewritten,
+// so that a reader copying that page notices (it re-checks the published
+// txnid). Both writes are synced, so that no writer that takes over after
+// this process dies can reuse the old snapshot's pages before the new
+// snapshot is on disk in both pages. If the second write fails, the
+// commit stands (P is durable and published) and returns success; the
+// environment is unusable in this process, as after any failed meta
+// write (writeDuplicateMeta).
 func (t *Txn) writeMeta() error {
 	e := t.env
 	txnid := t.txnid
+	beganAs := txnid
+	if t.w.splitFrom != 0 {
+		beganAs = t.w.splitFrom
+	}
 	toggle := int(txnid & 1)
 	// Persist any increases of mapsize config. Meta page toggle^1 is the
-	// one this transaction began from.
+	// one this transaction began from (it holds beganAs-1).
 	mapsize := max(t.w.baseMapsize, uint64(e.mapSize.Load()))
 	meta := format.Meta{
 		Magic:    format.Magic,
@@ -281,23 +313,49 @@ func (t *Txn) writeMeta() error {
 		// being rewritten while we write it (noLockSnapshot): the snapshot
 		// this transaction began from, on the other page. It is that
 		// already unless another process committed since our last commit.
-		e.lock.SetTxnID(txnid - 1)
+		e.lock.SetTxnID(beganAs - 1)
 	}
-	if err := e.writeMetaPage(t.dmap, toggle, &meta, restore, &t.w.metaBuf); err != nil {
+	split := t.w.splitFrom != 0
+	if err := e.writeMetaPage(t.dmap, toggle, &meta, restore, &t.w.metaBuf, split); err != nil {
 		return err
 	}
 	e.lock.SetTxnID(txnid)
+	published := txnid
+	if split {
+		// The other meta page still holds the snapshot this transaction
+		// began from; the split records list its pages, which the next
+		// writer may reuse. Replace it with this snapshot under the next
+		// txnid, so that nothing names it any more.
+		dup := meta
+		dup.TxnID = txnid + 1
+		if e.writeDuplicateMeta(t.dmap, &dup, &t.w.metaBuf) {
+			e.lock.SetTxnID(dup.TxnID)
+			published = dup.TxnID
+		}
+	}
 	// C reaches this after a plain commit's meta page write and after a
 	// prepared transaction's (prepared: in _mdb_txn_commit).
-	return e.endPrevSnapshot(txnid)
+	return e.endPrevSnapshot(published)
+}
+
+// commitID is the txnid the commit of this transaction publishes: its
+// txnid, or one more if the free-list save split the pages it freed
+// (feature split-freelist: the second meta page's, see writeMeta).
+func (t *Txn) commitID() uint64 {
+	if t.w != nil && t.w.splitFrom != 0 {
+		return t.txnid + 1
+	}
+	return t.txnid
 }
 
 // writeMetaPage is mdb_env_write_meta for meta page toggle (0 or 1),
 // whose new contents are meta, through map m (on which the caller holds a
 // reference), with buf as scratch; used by the commit and by Rollback. It
 // writes the page's tail, from mm_mapsize on, through the O_DSYNC
-// descriptor unless the environment has MDB_NOSYNC or MDB_NOMETASYNC
-// (macOS: an F_FULLFSYNC too). If the write or that sync fails, restore
+// descriptor unless the environment has MDB_NOSYNC or, without forceSync,
+// MDB_NOMETASYNC (macOS: an F_FULLFSYNC too). forceSync is for a commit
+// that split its free pages (feature split-freelist, see freelist.go). If
+// the write or that sync fails, restore
 // (if any) is written over it with the plain descriptor, so that the page
 // in the page cache is not used, and the environment is made unusable
 // (MDB_FATAL_ERROR; later transactions and copies fail with MDB_PANIC). A
@@ -305,7 +363,7 @@ func (t *Txn) writeMeta() error {
 // file but the commit is not, so it gets the same treatment, where C
 // returns the error and leaves the page (rlmdb KNOWN_C_BUGS.md row 41).
 // Publishing a txnid is the caller's business. rlmdb's write_meta_page.
-func (e *Env) writeMetaPage(m *sys.DataMap, toggle int, meta, restore *format.Meta, buf *[format.MetaSize]byte) error {
+func (e *Env) writeMetaPage(m *sys.DataMap, toggle int, meta, restore *format.Meta, buf *[format.MetaSize]byte, forceSync bool) error {
 	ps := e.pageSize
 	meta.Write(buf[:])
 	off := int64(toggle*ps + e.layout.MetaOffset() + format.MetaMapSize)
@@ -313,7 +371,11 @@ func (e *Env) writeMetaPage(m *sys.DataMap, toggle int, meta, restore *format.Me
 		testHookMetaWrite(e, toggle)
 	}
 	// Write to the SYNC fd unless MDB_NOSYNC/MDB_NOMETASYNC.
-	syncFD := e.flags.Load()&(format.NoSync|format.NoMetaSync) == 0
+	noSync := uint32(format.NoSync | format.NoMetaSync)
+	if forceSync {
+		noSync = format.NoSync
+	}
+	syncFD := e.flags.Load()&noSync == 0
 	f := e.dataFile
 	if syncFD && e.metaFile != nil {
 		f = e.metaFile
@@ -338,4 +400,51 @@ func (e *Env) writeMetaPage(m *sys.DataMap, toggle int, meta, restore *format.Me
 	}
 	invalidateMap(m, uint64(toggle*ps), ps)
 	return nil
+}
+
+// writeDuplicateMeta writes meta, the snapshot of the newest meta page
+// once more under the next txnid, into meta page meta.TxnID&1 through map
+// m, with buf as scratch: through the synchronous descriptor unless the
+// environment has MDB_NOSYNC (macOS: an F_FULLFSYNC too). It is the second
+// meta page of a commit that split the pages it freed (feature
+// split-freelist, Txn.writeMeta), and reports whether the page holds meta
+// afterwards. The caller has published meta.TxnID-1, the newest snapshot,
+// so no reader copies this page unchecked while it is written. rlmdb's
+// write_duplicate_meta.
+//
+// Unlike writeMetaPage, a failure writes nothing back: the page then
+// holds either the old snapshot or this one, both valid, and this one is
+// the better content (the old snapshot's pages may be reused). If the
+// page reads back with meta.TxnID, the write reached the file and the
+// caller may publish it. Either way the environment is made unusable in
+// this process (MDB_FATAL_ERROR), as after any failed meta page write:
+// the disk failed a write.
+func (e *Env) writeDuplicateMeta(m *sys.DataMap, meta *format.Meta, buf *[format.MetaSize]byte) bool {
+	ps := e.pageSize
+	toggle := int(meta.TxnID & 1)
+	meta.Write(buf[:])
+	off := int64(toggle*ps + e.layout.MetaOffset() + format.MetaMapSize)
+	if testHookMetaWrite != nil {
+		testHookMetaWrite(e, toggle)
+	}
+	syncFD := e.flags.Load()&format.NoSync == 0
+	f := e.dataFile
+	if syncFD && e.metaFile != nil {
+		f = e.metaFile
+	}
+	err := sys.Pwrite(f, buf[format.MetaMapSize:], off)
+	if err == nil && runtime.GOOS == "darwin" && syncFD && e.metaFile != nil {
+		// O_DSYNC does not flush the drive cache on macOS.
+		err = sys.Fdatasync(e.metaFile)
+	}
+	if err == nil {
+		err = e.injectedMetaSyncError()
+	}
+	invalidateMap(m, uint64(toggle*ps), ps)
+	if err == nil {
+		return true
+	}
+	e.fatal.Store(true)
+	_, txnid, ok := e.metaIDsIn(m, toggle)
+	return ok && txnid == meta.TxnID
 }

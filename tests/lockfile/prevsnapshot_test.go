@@ -89,7 +89,8 @@ func cloneEnv(t *testing.T, env string) string {
 	return dir
 }
 
-// sameDataFile fails the test unless the data files of a and b are equal.
+// sameDataFile fails the test unless the data files of a (the reference:
+// C's or rlmdb's) and b (the Go side's) are equal.
 func sameDataFile(t *testing.T, what, a, b string) {
 	t.Helper()
 	da, err := os.ReadFile(filepath.Join(a, "data.mdb"))
@@ -101,7 +102,7 @@ func sameDataFile(t *testing.T, what, a, b string) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(da, db) {
-		t.Errorf("%s: the Go side left another data file than C 1.0 (%d and %d bytes)", what, len(db), len(da))
+		t.Errorf("%s: the Go side left another data file than the reference (%d and %d bytes)", what, len(db), len(da))
 	}
 }
 
