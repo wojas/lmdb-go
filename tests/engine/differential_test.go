@@ -548,6 +548,15 @@ type driver struct {
 	i       int
 	pending string
 	stopped bool
+	// cdir and gdir are the environments of C and Go, of pages of
+	// pageSize bytes.
+	cdir, gdir string
+	pageSize   int
+	// topOp is the op that ended the top-level transaction (level
+	// returned "top"); metasBefore, before a tp op, the meta pages of C's
+	// and Go's data files (twophase_test.go).
+	topOp       string
+	metasBefore [2][]byte
 }
 
 func (d *driver) nextOp(depth int) (string, bool) {
@@ -714,7 +723,9 @@ func (d *driver) goStep(txn *eng.Txn, dbi eng.DBI, cur []*eng.Cursor, op string)
 
 // level runs ops on txn (nesting depth depth) until the ops run out, an
 // nc/na ends it, or C stops. cur are the cursors usable in it: its own,
-// then its ancestors'. Returns the end ("", "nc" or "na") and C's line.
+// then its ancestors'. Returns the end ("", "nc" or "na") and C's line;
+// "top" (with d.topOp) for an op that ends the top-level transaction
+// (twophase_test.go), "stop" if C stopped.
 func (d *driver) level(txn *eng.Txn, dbi *eng.DBI, depth int, cur *[]*eng.Cursor) (string, string) {
 	for {
 		op, ok := d.nextOp(depth)
@@ -734,6 +745,10 @@ func (d *driver) level(txn *eng.Txn, dbi *eng.DBI, depth int, cur *[]*eng.Cursor
 				return "stop", ""
 			}
 		}
+		top := depth == 0 && isTopOp(op)
+		if top && op == "tp" {
+			d.metasBefore = [2][]byte{metaPages(d.t, d.cdir, d.pageSize), metaPages(d.t, d.gdir, d.pageSize)}
+		}
 		cl, ok := d.c.step(op)
 		if !ok {
 			_, errOut := d.c.finish()
@@ -743,6 +758,10 @@ func (d *driver) level(txn *eng.Txn, dbi *eng.DBI, depth int, cur *[]*eng.Cursor
 			d.t.Logf("NOTE: %s: C died at step %d: %s", d.tag, d.i, strings.TrimSpace(errOut))
 			d.stopped = true
 			return "stop", ""
+		}
+		if top {
+			d.topOp = op
+			return "top", cl
 		}
 		var rl string
 		switch {
@@ -853,7 +872,8 @@ func runRound(t testing.TB, o *oracle, p *profile, ncur int, g *gen, nops int, l
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer txn.Abort()
+	// txn is replaced when an op ends the top-level transaction.
+	defer func() { txn.Abort() }()
 	dbi, err := txn.OpenDBI([]byte("t"), p.dbflags|format.Create)
 	if err != nil {
 		t.Fatal(err)
@@ -865,10 +885,23 @@ func runRound(t testing.TB, o *oracle, p *profile, ncur int, g *gen, nops int, l
 		}
 	}
 	d := &driver{t: t, o: o, p: p, ncur: ncur, g: g, nops: nops, list: list, tag: tag,
-		dupsort: p.dbflags&format.DupSort != 0, c: startC(t, o, cdir, p.dbflags, ncur, mapSize)}
-	if end, _ := d.level(txn, &dbi, 0, &cur); end == "stop" {
-		d.c.finish()
-		return false
+		dupsort: p.dbflags&format.DupSort != 0, c: startC(t, o, cdir, p.dbflags, ncur, mapSize),
+		cdir: cdir, gdir: gdir, pageSize: env.PageSize()}
+	for {
+		end, cl := d.level(txn, &dbi, 0, &cur)
+		if end == "top" {
+			// An op ended the transaction; the next one has begun.
+			var ok bool
+			if txn, ok = d.endTop(env, txn, &dbi, &cur, cl); ok {
+				continue
+			}
+			end = "stop"
+		}
+		if end == "stop" {
+			d.c.finish()
+			return false
+		}
+		break
 	}
 	cCommit, errOut := d.c.finish()
 	for _, c := range cur {
