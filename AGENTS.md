@@ -48,9 +48,13 @@ messages) until that is established.
   `SniffFormat`, `ErrFormatConflict`, the `LMDB_DEFAULT_FORMAT`-style
   default (use rlmdb's `RLMDB_DEFAULT_FORMAT` semantics, experimental).
 * **C is the oracle.** C LMDB 0.9.37 and 1.0.3, whose
-  sources rlmdb vendors (`tests/lmdb-c/0.9`, `tests/lmdb-c/1.0`), are built
-  by rlmdb's interop crate; the binaries are in
-  `$RLMDB_DIR/target/release/build/rlmdb-interop-*/out/bin/` (`cpeer`,
+  sources rlmdb vendors (`tests/lmdb-c/0.9`, `tests/lmdb-c/1.0`; its 1.0.3
+  carries the patches in `tests/lmdb-c/patches/1.0`, applied in the tree:
+  `mdb_dump -i`'s stale errno, `mdb_strerror`'s buffer and the end of a
+  pipe in the incremental load on Windows, rlmdb's KNOWN_C_BUGS.md rows
+  66, 75 and 76), are built by rlmdb's interop crate; the binaries are in
+  `$RLMDB_DIR/target/release/build/rlmdb-interop-*/out/bin/` (cargo 1.100
+  and later: `build/rlmdb-interop/<hash>/out/bin/`) (`cpeer`,
   `cpeer10`, `writeops`, `writeops10`, `writeops10_ndebug`, `mdb_stat`,
   `mdb_dump`, `mdb_load`, `mdb_copy`, their `*10` versions, `layout_dump`,
   `mtest*`), plus `rpeer` and `rtools` in `$RLMDB_DIR/target/release/`.

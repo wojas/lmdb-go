@@ -65,7 +65,9 @@ clang=${CLANG:-clang}
 lld=${LLD:-}
 if [ -z "$lld" ]; then
   lld=$(command -v ld.lld 2>/dev/null ||
-    ls -d "$(brew --prefix 2>/dev/null)"/opt/lld*/bin/ld.lld 2>/dev/null | sort | tail -1 || true)
+    ls -d "$(brew --prefix 2>/dev/null || echo /opt/homebrew)"/opt/lld*/bin/ld.lld \
+      /opt/homebrew/opt/lld*/bin/ld.lld /usr/local/opt/lld*/bin/ld.lld 2>/dev/null |
+      sort -V | tail -1 || true)
 fi
 sdk=${BSD_SDK_DIR:-$HOME/sdk}
 if [ $# -eq 0 ]; then

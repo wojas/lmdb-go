@@ -54,8 +54,7 @@ implemented and exit 4 with a `NOT-IMPLEMENTED` line, as for `cpeer`, so
 rlmdb's `two_phase_commit` scenario lets the other peer prepare or skips.
 `--prevsnapshot` (LMDB 1.0's `MDB_PREVSNAPSHOT`) is a usage error with
 `--impl cgo`, as for `cpeer`; with `--impl port` it passes
-`lmdb.PrevSnapshot` to `Env.Open`, which refuses it (`EINVAL`) until the
-port has the flag. rlmdb's harness does not ask an external peer for it
+`lmdb.PrevSnapshot` to `Env.Open`. rlmdb's harness does not ask an external peer for it
 yet (`Peer::opens_prev_snapshot`). Where lmdb-go's API differs from C's,
 gopeer does this:
 
