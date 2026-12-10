@@ -552,13 +552,17 @@ counts of the API's hot paths are pinned by `lmdb/alloc_test.go`.
     transaction of another handle of a NoLock file does not fail the load
     (rlmdb: `EBUSY`, since its renewal takes no lock there): here it waits
     at `Renew` and reads the loaded snapshot, as a reset transaction of the
-    loading handle does in both. `Env.Info` and `Env.Stat` during a load
-    are not held back (rlmdb's wait on the map): they read the meta pages
-    as a commit leaves them meanwhile, as C's do during a commit.
+    loading handle does in both (owner decision, 2026-12-11: kept, since
+    the port keeps idle reader slots for reuse that look like reset
+    transactions). `Env.Info` and `Env.Stat` wait for a load as rlmdb's do
+    on its map: they hold the gate's read lock while they read the meta
+    pages (owner decision, 2026-12-11; before, they read the meta pages as
+    the load left them meanwhile).
   * A read-only environment on a read-only file system (no lock file,
     not NoLock) takes its in-memory writer lock like a NoLock one: its load
     fails at the first write (`EBADF`), an empty one succeeds (rlmdb:
-    `EBUSY` for both).
+    `EBUSY` for both). Kept (owner decision, 2026-12-11): it is C's error,
+    and rlmdb's for a read-only environment with a lock file.
   * The end of the input inside a page is `EIO` (rlmdb:
     `io::ErrorKind::UnexpectedEof`, `EIO` to C callers).
   * `MDB_PREVSNAPSHOT`: the load ends the flag as a commit does once it

@@ -112,7 +112,8 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   * the load holds the writer lock, fails with `EBUSY` while a read
     transaction pins a snapshot (of any process in the lock file; of any
     `Env` of the file without one) or this `Env` has a write transaction,
-    holds this process's new transactions back until it is done, and
+    holds this process's new transactions, `Env.Info` and `Env.Stat` back
+    until it is done, and
     publishes the loaded snapshot in the lock file (C takes no lock and
     leaves `mti_txnid` stale; row 65);
   * the load reports malformed input: `EIO` for an input that ends inside

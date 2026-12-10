@@ -916,8 +916,13 @@ type Info struct {
 }
 
 // Stat is mdb_env_stat: the main DB of the newest snapshot (the previous
-// one while the environment has MDB_PREVSNAPSHOT, as in C).
+// one while the environment has MDB_PREVSNAPSHOT, as in C). It waits for
+// a running incremental load of this process (loadGate), as rlmdb.
 func (e *Env) Stat() (Stat, error) {
+	if g := e.gate; g != nil { // nil before Open
+		g.mu.RLock()
+		defer g.mu.RUnlock()
+	}
 	m, err := e.pickMeta()
 	if err != nil {
 		return Stat{}, err
@@ -927,8 +932,13 @@ func (e *Env) Stat() (Stat, error) {
 
 // Info is mdb_env_info. The last page and txnid are those of the newest
 // snapshot, or as in C of the previous one while the environment has
-// MDB_PREVSNAPSHOT.
+// MDB_PREVSNAPSHOT. It waits for a running incremental load of this
+// process (loadGate), as rlmdb.
 func (e *Env) Info() (Info, error) {
+	if g := e.gate; g != nil { // nil before Open
+		g.mu.RLock()
+		defer g.mu.RUnlock()
+	}
 	pin, err := e.pin()
 	if err != nil {
 		return Info{}, err

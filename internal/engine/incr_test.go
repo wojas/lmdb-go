@@ -942,6 +942,59 @@ func TestIncrLoadHoldsTransactionsBack(t *testing.T) {
 	}
 }
 
+// TestIncrLoadHoldsInfoAndStatBack: Env.Info and Env.Stat of the process
+// (of every handle of a NoLock file) wait for a running load and then
+// report the loaded snapshot, as rlmdb's do through its map's lock (owner
+// decision; before, they read the meta pages as the load left them
+// meanwhile).
+func TestIncrLoadHoldsInfoAndStatBack(t *testing.T) {
+	for _, flags := range []uint32{0, format.NoLock} {
+		t.Run(fmt.Sprintf("flags=%#x", flags), func(t *testing.T) {
+			dir := t.TempDir()
+			_, base, d, t0, t1 := incrSourceBaseDump(t, dir, 37)
+			env := incrReopen(t, base, flags)
+			other := env
+			if flags&format.NoLock != 0 {
+				other = incrReopen(t, base, flags)
+			}
+			in := &blockingReader{data: d, started: make(chan struct{}), release: make(chan struct{})}
+			loaded := make(chan error, 1)
+			go func() { loaded <- env.IncrLoadFrom(in) }()
+			<-in.started
+			infos := make(chan uint64, 2)
+			stats := make(chan error, 2)
+			for _, e := range []*Env{env, other} {
+				go func() {
+					in, err := e.Info()
+					if err != nil {
+						t.Error(err)
+					}
+					infos <- in.LastTxnID
+				}()
+				go func() {
+					_, err := e.Stat()
+					stats <- err
+				}()
+			}
+			select {
+			case id := <-infos:
+				t.Fatalf("Info returned during the load: txnid %d (base %d)", id, t0)
+			case err := <-stats:
+				t.Fatalf("Stat returned during the load (%v)", err)
+			case <-time.After(200 * time.Millisecond):
+			}
+			close(in.release)
+			must(t, <-loaded)
+			for i := 0; i < 2; i++ {
+				if id := <-infos; id != t1 {
+					t.Fatalf("Info after the load: txnid %d, want %d", id, t1)
+				}
+				must(t, <-stats)
+			}
+		})
+	}
+}
+
 // TestIncrLoadRacesReaders: loads and read transactions that begin at the
 // same moment: each load either fails with EBUSY or runs while no reader
 // of the process holds a snapshot, and every reader reads a whole

@@ -390,8 +390,8 @@ func (e *Env) IncrLoadFD(fd uintptr) error {
 //     transaction of another process; without a lock file, a write
 //     transaction of another handle of the file makes it fail with EBUSY.
 //   - The read and write transactions of this process that begin while
-//     it runs wait for it (of every handle of the file without a lock
-//     file). Processes that open the environment or begin a transaction
+//     it runs wait for it, and so do Info and Stat (of every handle of the
+//     file without a lock file). Processes that open the environment or begin a transaction
 //     meanwhile are the caller's business, as in C.
 //
 // After a load that wrote meta pages, the newest of the two meta pages in
@@ -684,10 +684,14 @@ func writePageBytes(f *os.File, m *sys.DataMap, b []byte, pos uint64) error {
 // fails with EBUSY. A reset transaction holds no txnid, so it does not
 // keep the load out; it waits at Renew (rlmdb refuses the load for one of
 // another handle without a lock file, whose renewal would not wait).
+// Env.Info and Env.Stat hold the gate's read lock while they read the meta
+// pages, so that they wait for a load and report the loaded
+// snapshot, as rlmdb's do through its map's lock.
 type loadGate struct {
 	closed atomic.Bool
-	// mu is held by the load while the gate is closed.
-	mu sync.Mutex
+	// mu is write-locked by the load while the gate is closed; waiters
+	// and holders take it for reading.
+	mu sync.RWMutex
 }
 
 // close closes the gate (the load begins).
@@ -704,9 +708,9 @@ func (g *loadGate) open() {
 
 // wait waits until the gate is open.
 func (g *loadGate) wait() {
-	g.mu.Lock()
+	g.mu.RLock()
 	//lint:ignore SA2001 the lock is the wait
-	g.mu.Unlock()
+	g.mu.RUnlock()
 }
 
 // handle is the caller's descriptor for the duration of a dump or load
