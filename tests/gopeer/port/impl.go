@@ -42,3 +42,19 @@ const delNullData = true
 // setPageSize sets the page size of a new LMDB 1.0 environment before
 // Open.
 func setPageSize(env *lmdb.Env, size int) error { return env.SetPageSize(size) }
+
+// hasTwoPhase tells whether this implementation has LMDB 1.0's two-phase
+// commit (mdb_txn_prepare, mdb_env_rollback): the port has, for both
+// formats (Txn.Prepare, Env.Rollback), as rlmdb.
+const hasTwoPhase = true
+
+// prepareTxn is mdb_txn_prepare.
+func prepareTxn(txn *lmdb.Txn) error { return txn.Prepare() }
+
+// rollbackEnv is mdb_env_rollback.
+func rollbackEnv(env *lmdb.Env, id uint64) error { return env.Rollback(uintptr(id)) }
+
+// prevSnapshotFlag is the Env.Open flag of --prevsnapshot: LMDB 1.0's
+// MDB_PREVSNAPSHOT, which rlmdb takes for both formats. Env.Open refuses
+// it (EINVAL) until the port has it.
+const prevSnapshotFlag = lmdb.PrevSnapshot
