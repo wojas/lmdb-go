@@ -16,6 +16,7 @@ func operrno(op string, ret int) error {
 }
 
 // errNotOwner is what unlocking another thread's writer mutex returns
-// (pthread_mutex_unlock of a robust mutex, Linux and FreeBSD; semaphores,
-// which belong to no thread, never fail so).
+// (pthread_mutex_unlock of a robust mutex, Linux, FreeBSD, illumos and
+// Solaris; semaphores, which belong to no thread, and Android's mutexes,
+// which are not robust, never fail so).
 const errNotOwner = syscall.EPERM

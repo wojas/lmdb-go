@@ -144,7 +144,8 @@ func TestTwoPhaseWithC(t *testing.T) {
 // leaves the snapshot before, with no page lost (C's audit); where the
 // writer lock is recovered from a dead owner, C then writes.
 func TestPreparedProcessKilled(t *testing.T) {
-	robust := runtime.GOOS == "linux" || runtime.GOOS == "freebsd" || runtime.GOOS == "windows"
+	robust := runtime.GOOS == "linux" || runtime.GOOS == "freebsd" || runtime.GOOS == "illumos" ||
+		runtime.GOOS == "solaris" || runtime.GOOS == "windows"
 	if os.Getenv("LMDB_TEST_NO_ROBUST_MUTEX") != "" {
 		robust = false
 	}

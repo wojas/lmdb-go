@@ -1,4 +1,7 @@
-// MDB_FDATASYNC on Linux: fdatasync(2); MDB_DSYNC is O_DSYNC.
+//go:build !android
+
+// MDB_FDATASYNC on Linux: fdatasync(2); MDB_DSYNC is O_DSYNC. Android, which
+// builds the linux files too, has its own (sync_android.go).
 
 package sys
 

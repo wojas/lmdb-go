@@ -1,6 +1,9 @@
+//go:build !android
+
 package lmdb
 
-// Linux: robust writer mutexes whose owner dies (EOWNERDEAD).
+// Linux: robust writer mutexes whose owner dies (EOWNERDEAD). Not on
+// Android, which builds the linux files too: its mutexes are not robust.
 
 import (
 	"fmt"

@@ -35,8 +35,12 @@
 // file uses it. macOS builds without cgo have no SysV calls
 // (sysv_nocgo_darwin.go: ENOTSUP).
 //
-// Unlike C, the exclusive opener refuses an existing set of the key that is
-// not its to reset (checkReusable, rlmdb KNOWN_C_BUGS.md row 46).
+// Unlike C, the exclusive opener takes over an existing set of the key only
+// if it has two semaphores and is this environment's: the lock file it is
+// about to reset names it in mtb_semid (a process that died with the
+// environment open left both behind), or the set is ours (IPC_SET
+// succeeds). Any other set fails the open with EEXIST (checkReusable,
+// rlmdb KNOWN_C_BUGS.md row 46).
 
 package lockfile
 
@@ -122,26 +126,53 @@ func sysvLocks(m *lockMap, semid int32, l *Layout) *sharedLocks {
 	}
 }
 
-// checkReusable checks that set semid, which semget returned for the lock
-// file's key, is one createSysVLocks may reset. C 1.0 resets whatever set it
-// gets (rlmdb KNOWN_C_BUGS.md row 46); the key is ftok's, which keeps 8 bits of
-// the device and 16 of the inode, so another program's set can have it.
+// noSet is namedSet's answer for a lock file that names no set. semget
+// never returns a negative id, so it matches no set.
+const noSet = -1
+
+// namedSet is the set that the lock file mapped in m names, as an earlier
+// user of the environment left it: mtb_semid at l.RLock, if the file holds
+// a table of this version and platform (mti_magic is Magic, mti_format is
+// l.LockFormat). noSet for a new file (all zeros: an id of 0 is a valid
+// one) or a table of another version, where l.RLock holds something else.
 //
-//   - sysvCheck passes, which every other opener must pass too
-//     (attachSysVLocks). If it does not, the set is another user's: its
-//     error (EACCES, EPERM).
+// Read by the exclusive opener before it resets the table: the file is
+// then as the last process that had the environment open left it, and if
+// that process died, mtb_semid names the set it was using.
+func namedSet(m *lockMap, l *Layout) int32 {
+	if m.loadUint32(MagicOffset) != Magic || m.loadUint32(FormatOffset) != l.LockFormat {
+		return noSet
+	}
+	return m.loadInt32(l.RLock)
+}
+
+// checkReusable checks that set semid, which semget returned for the lock
+// file's key, is one createSysVLocks may reset; named is the set the stale
+// lock file names (namedSet), and owner is sysvCheck, which only the set's
+// owner, its creator and root pass (a parameter only so that the tests can
+// play another account, which needs a second one). C 1.0 resets whatever
+// set it gets (rlmdb KNOWN_C_BUGS.md row 46); the key is ftok's, which
+// keeps 8 bits of the device and 16 of the inode, so another program's set
+// can have it.
+//
 //   - The set has exactly two semaphores, else EEXIST. semget with nsems 2
 //     returns an existing set only if it has at least two, and semaphore
 //     number 2 exists only in a larger one: GETVAL of it fails with EINVAL in
 //     a set of two (POSIX). SETALL of a larger set would read one value per
 //     semaphore from a two-element array and overwrite the other program's
 //     semaphores.
+//   - And it is this environment's: either the lock file names it (named is
+//     semid: a process that had the environment open died and left the set
+//     behind, whoever it ran as), or owner passes, the check C's other
+//     openers make (attachSysVLocks): the set is ours. Otherwise it is
+//     another program's set whose key collides with the lock file's, or a
+//     set of the environment that the lock file no longer names and another
+//     account made, which nothing tells apart: EEXIST, where C takes it over
+//     if its mode lets it.
 //
-// A refused set is left as it is.
-func checkReusable(semid int32) error {
-	if e := sysvCheck(semid); e != 0 {
-		return e
-	}
+// A refused set is left as it is; errors other than a refusal (the set
+// removed meanwhile) are returned as they are.
+func checkReusable(semid, named int32, owner func(int32) syscall.Errno) error {
 	third, e := sysvHasThird(semid)
 	if e != 0 {
 		return e
@@ -149,18 +180,30 @@ func checkReusable(semid int32) error {
 	if third {
 		return syscall.EEXIST
 	}
-	return nil
+	if named == semid {
+		return nil
+	}
+	switch e := owner(semid); e {
+	case 0:
+		return nil
+	case syscall.EPERM, syscall.EACCES:
+		return syscall.EEXIST
+	default:
+		return e
+	}
 }
 
 // createSysVLocks creates (or finds again) the set of a lock file of
 // layout l that this process holds exclusively, sets both semaphores to 1,
 // and stores the set's id and cleared flags (mdb_env_setup_locks, *excl >
-// 0). An existing set of the key that is not ours to reset is refused
-// (checkReusable).
+// 0). The lock file still holds what its last user left; if that is a
+// table of this layout, the set it names may be reused. An existing set of
+// the key that is not this environment's is refused (checkReusable).
 func createSysVLocks(m *lockMap, fd uintptr, mode os.FileMode, l *Layout) (*sharedLocks, error) {
 	if !sysvLayout(l) {
 		return nil, syscall.EINVAL
 	}
+	named := namedSet(m, l)
 	var st syscall.Stat_t
 	if err := syscall.Fstat(int(fd), &st); err != nil {
 		return nil, err
@@ -169,7 +212,7 @@ func createSysVLocks(m *lockMap, fd uintptr, mode os.FileMode, l *Layout) (*shar
 	if e != 0 {
 		return nil, e
 	}
-	if err := checkReusable(semid); err != nil {
+	if err := checkReusable(semid, named, sysvCheck); err != nil {
 		return nil, err
 	}
 	if e := sysvSetAll(semid); e != 0 {

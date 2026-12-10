@@ -17,17 +17,23 @@ var (
 	glibcAarch64 = platform{mutexSize: 48, mutexAlign: 8, pidSize: 4, pthreadSize: 8}
 	// glibc x86-64 and musl (both architectures) have a 40-byte mutex.
 	mutex40 = platform{mutexSize: 40, mutexAlign: 8, pidSize: 4, pthreadSize: 8}
+	// Android (bionic, 64-bit): a 40-byte mutex of ten int32s, 4-byte
+	// aligned, not robust (which the layout does not show).
+	bionic = platform{mutexSize: 40, mutexAlign: 4, pidSize: 4, pthreadSize: 8}
 	// Windows x64 (MSVC and MinGW-w64): named mutexes, int pid, HANDLE
 	// pthread_t, no pid locks.
 	win64 = platform{windowsMutexes: true, hashAlign: 8, pidSize: 4, pthreadSize: 8}
 	// FreeBSD: robust mutexes, pthread_mutex_t a pointer.
 	freeBSD = platform{mutexSize: 8, mutexAlign: 8, pidSize: 4, pthreadSize: 8}
+	// illumos and Solaris: robust mutexes of 24 bytes, pthread_t an
+	// unsigned int.
+	illumos = platform{mutexSize: 24, mutexAlign: 8, pidSize: 4, pthreadSize: 4}
 	// OpenBSD and DragonFly: named semaphores in version 1, a SysV set in
 	// version 2; NetBSD the same with 14-character semaphore names.
 	semBSD = platform{namedSemaphores: true, sysvV2: true, hashAlign: 8, pidSize: 4, pthreadSize: 8}
 	netBSD = platform{namedSemaphores: true, sysvV2: true, shortSemNames: true, hashAlign: 8, pidSize: 4, pthreadSize: 8}
 
-	allPlatforms = []platform{macOS, glibcAarch64, mutex40, win64, freeBSD, semBSD, netBSD}
+	allPlatforms = []platform{macOS, glibcAarch64, mutex40, bionic, win64, freeBSD, illumos, semBSD, netBSD}
 )
 
 // want is one column of the table in layout.go.
@@ -62,6 +68,13 @@ func TestLayoutsPerPlatform(t *testing.T) {
 	v1, v2 = mutex40.layouts()
 	checkLayout(t, "40-byte mutex v1", v1, want{0x10001, PthreadMutexes, 48, 56, 8, 40, 64, 64, 64, 128})
 	checkLayout(t, "40-byte mutex v2", v2, want{0x2c2f6002, PthreadMutexes, 8, 16, 24, 40, 64, 64, 64, 128})
+	// Android: computed from the C declarations, as rlmdb (whose Termux run
+	// compares them with layout_dump; not run here). Version 1 is the
+	// 40-byte mutex column; in version 2 the 4-byte aligned mutex follows
+	// mtb_numreaders at 20, and MDB_LOCK_TYPE is 62, not 63.
+	v1, v2 = bionic.layouts()
+	checkLayout(t, "Android v1", v1, want{0x10001, PthreadMutexes, 48, 56, 8, 40, 64, 64, 64, 128})
+	checkLayout(t, "Android v2", v2, want{0x2c1e8002, PthreadMutexes, 8, 16, 20, 40, 64, 64, 64, 128})
 	// Windows: version 1 laid out as on macOS (32-byte names), with
 	// MDB_PIDLOCK 0 in mti_format; version 2 the hash at 24, no mt2.
 	v1, v2 = win64.layouts()
@@ -75,6 +88,12 @@ func TestLayoutsPerPlatform(t *testing.T) {
 	v1, v2 = freeBSD.layouts()
 	checkLayout(t, "FreeBSD v1", v1, want{0x10001, PthreadMutexes, 16, 24, 8, 8, 64, 32, 64, 128})
 	checkLayout(t, "FreeBSD v2", v2, want{0x2986c002, PthreadMutexes, 8, 16, 24, 8, 64, 32, 64, 128})
+	// illumos and Solaris: computed from the C declarations, as rlmdb (whose
+	// OmniOS run compares them with layout_dump; not run here). Linux's
+	// layout with a 24-byte mutex, and a 4-byte pthread_t in mti_format.
+	v1, v2 = illumos.layouts()
+	checkLayout(t, "illumos v1", v1, want{0x10001, PthreadMutexes, 32, 40, 8, 24, 64, 48, 64, 128})
+	checkLayout(t, "illumos v2", v2, want{0x2ad72002, PthreadMutexes, 8, 16, 24, 24, 64, 48, 64, 128})
 	for _, p := range []platform{semBSD, netBSD} {
 		v1, v2 = p.layouts()
 		checkLayout(t, "OpenBSD, NetBSD, DragonFly v1", v1, want{0x10001, SemaphoreNames, 40, 48, 8, 32, 64, 56, 64, 128})
@@ -83,7 +102,7 @@ func TestLayoutsPerPlatform(t *testing.T) {
 			t.Errorf("short semaphore names: v1 %v, v2 %v", v1.shortSemNames, v2.shortSemNames)
 		}
 	}
-	for _, p := range []platform{macOS, glibcAarch64, mutex40, win64, freeBSD} {
+	for _, p := range []platform{macOS, glibcAarch64, mutex40, bionic, win64, freeBSD, illumos} {
 		if v1, v2 := p.layouts(); v1.shortSemNames || v2.shortSemNames {
 			t.Errorf("%+v: short semaphore names", p)
 		}
@@ -117,6 +136,17 @@ func TestHostLayout(t *testing.T) {
 			t.Fatalf("host layouts %+v %+v, want %+v %+v", LockV09, LockV10, v1, v2)
 		}
 		t.Logf("sizeof(pthread_mutex_t) = %d: readers at %d (v1), %d (v2)", mutexSize, v1.Readers, v2.Readers)
+	case "android":
+		if !sharedLocksAvailable {
+			if LockV09 != nil || LockV10 != nil || LayoutFor(format.V09) != nil {
+				t.Fatal("layouts without cgo on Android")
+			}
+			return
+		}
+		v1, v2 := bionic.layouts()
+		if *LockV09 != *v1 || *LockV10 != *v2 {
+			t.Fatalf("host layouts %+v %+v, want %+v %+v (sizeof(pthread_mutex_t) = %d, alignment %d)", LockV09, LockV10, v1, v2, mutexSize, mutexAlign)
+		}
 	case "windows":
 		v1, v2 := win64.layouts()
 		if *LockV09 != *v1 || *LockV10 != *v2 {
@@ -133,6 +163,17 @@ func TestHostLayout(t *testing.T) {
 		if *LockV09 != *v1 || *LockV10 != *v2 {
 			t.Fatalf("host layouts %+v %+v, want %+v %+v (sizeof(pthread_mutex_t) = %d)", LockV09, LockV10, v1, v2, mutexSize)
 		}
+	case "illumos", "solaris":
+		if !sharedLocksAvailable {
+			if LockV09 != nil || LockV10 != nil || LayoutFor(format.V09) != nil {
+				t.Fatal("layouts without cgo on illumos or Solaris")
+			}
+			return
+		}
+		v1, v2 := illumos.layouts()
+		if *LockV09 != *v1 || *LockV10 != *v2 {
+			t.Fatalf("host layouts %+v %+v, want %+v %+v (sizeof(pthread_mutex_t) = %d)", LockV09, LockV10, v1, v2, mutexSize)
+		}
 	case "openbsd", "netbsd", "dragonfly":
 		ref := semBSD
 		if runtime.GOOS == "netbsd" {
@@ -144,9 +185,11 @@ func TestHostLayout(t *testing.T) {
 		}
 	}
 	// mr_tid: a pthread_t after the pid and its padding on Unix, a DWORD
-	// right after the pid on Windows.
+	// right after the pid on Windows; on illumos and Solaris pthread_t is
+	// an unsigned int, also right after the pid.
 	tid, size := 16, 8
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows", "illumos", "solaris":
 		tid, size = 12, 4
 	}
 	if ReaderTID != tid || ReaderTIDSize != size {
@@ -213,6 +256,10 @@ func TestLockDesc(t *testing.T) {
 	if lt := lockTypePosixMutex(40, 8); lt != 63 || lockFormatV2(in(64, lt)) != 0x2c2f6002 {
 		t.Error("40-byte mutex lock description")
 	}
+	// Android: bionic's mutex is 4-byte aligned (LOG2_MOD 2, not 3).
+	if lt := lockTypePosixMutex(40, 4); lt != 62 || lockFormatV2(in(64, lt)) != 0x2c1e8002 {
+		t.Error("Android lock description")
+	}
 	// FreeBSD (rlmdb lock_format_v2_per_platform): MDB_LOCK_TYPE of an
 	// 8-byte, 8-aligned mutex, MDB_txbody 32. OpenBSD, NetBSD, DragonFly:
 	// SysV semaphores, MDB_LOCK_TYPE 8, MDB_txbody 32.
@@ -221,6 +268,13 @@ func TestLockDesc(t *testing.T) {
 	}
 	if lockTypeSysVSem != 8 || lockFormatV2(in(32, lockTypeSysVSem)) != 0x2889a002 {
 		t.Error("SysV semaphore lock description")
+	}
+	// illumos and Solaris: a 24-byte, 8-aligned mutex, MDB_txbody 48, and
+	// a 4-byte pthread_t (18 * 1 instead of 18 * 2).
+	ill := in(48, lockTypePosixMutex(24, 8))
+	ill.pthreadSize = 4
+	if lockTypePosixMutex(24, 8) != 43 || lockDesc(ill) != 175474 || lockFormatV2(ill) != 0x2ad72002 {
+		t.Error("illumos lock description")
 	}
 	// Windows x64: MDB_LOCK_TYPE 1, MDB_txbody 32, no pid locks.
 	win := in(32, lockTypeWin32(8))

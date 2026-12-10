@@ -758,6 +758,22 @@ Divergences from rlmdb on the BSDs (none changes a file):
 * OpenBSD has no `O_DIRECT` for copies: nothing to do, the copy target is
   never opened with it here ("Design decisions").
 
+## Platforms: rlmdb's lock and platform commits of `c263389..bd52132`
+
+The commits of the sync to `bd52132` that touch `internal/lockfile`,
+`internal/sys` and the build constraints, ported on branch
+`t3/extend-platform-lock-support`; the engine's are in the sync section
+above. "Compile-checked" means built and vetted for that `GOOS`, nothing
+run there.
+
+| rlmdb | what | here |
+|---|---|---|
+| `53dac33` (merged in `ad8b561`) | the SysV exclusive opener takes over the set its stale lock file names (row 46) | ported (`namedSet`, read before the table is reset; `checkReusable` checks the size first, then takes the set the lock file names, then one that passes the owner check, and turns that check's `EPERM` and `EACCES` into `EEXIST`); rlmdb's tests on macOS's SysV semaphores, with `notOwner` playing another account (`TestSysVCreateTakesOverTheSetTheLockFileNames`, `TestSysVCheckReusableRefusesAnUnnamedSetOfAnotherAccount`, `TestSysVNamedSetNeedsATableOfThisFormat`, the named case of `TestSysVCreateRefusesALargerSet`); not run on a BSD |
+| `8aab953`, `5923abb`, `b8ca2cb` (merged in `47cc32a`) | Android: plain process-shared mutexes (bionic has no robust ones; C turns `MDB_USE_ROBUST` off), `fsync` for `MDB_FDATASYNC`; bionic's `getopt` in the tools, the system libraries of `librlmdb.a`, Termux tests and CI | ported: `GOOS=android` builds the linux files, so `shared_cgo.go` leaves out `PTHREAD_MUTEX_ROBUST` and `pthread_mutex_consistent` under `__ANDROID__`, and `internal/sys/sync_android.go` (`fsync`) replaces `sync_linux.go`; the layout follows bionic's 40-byte, 4-byte aligned mutex through cgo (version 2: reader mutex at 20, `mti_format` `0x2c1e8002`, computed from C's declarations: `TestLayoutsPerPlatform`, `TestLockDesc`; `TestLayoutsMatchCompiledC` takes `android-arm64` and `android-amd64` probe objects, which no script here builds yet); the tests that need a robust mutex skip there (`robustMutexes` in `region_test.go`, `lmdb/recovery_linux_test.go`). Compile-checked only (PLAN.md "Android, illumos, Solaris, iOS"); the tools, the C library's link line, `termux-test.sh` and CI: not applicable |
+| `a9c055d` (merged in `5f60625`) | illumos and Solaris as C builds them: robust process-shared mutexes in the lock file (24 bytes), `pthread_t` an `unsigned int` (`mr_tid` 4 bytes at 12; `READER_TID`, `READER_TID_SIZE` follow `pthread_t`), Solaris's `pwritev`, no `O_DIRECT` for copies on Solaris; the tools, the C library's link line, OmniOS tests and CI | ported: the `solaris` build constraint covers illumos, so `shared_cgo.go` and `shared_nocgo.go` take `solaris` (cgo for the mutexes, `NoLock` only without it, as on Linux), `layout_solaris.go` (`hostPlatform` with a 4-byte `pthread_t`, `ReaderTID` 12, `ReaderTIDSize` 4; `layout_unix.go` is `unix && !solaris`), `internal/sys/sync_solaris.go` (`fdatasync`, `O_DSYNC`, `madvise`); the layouts, computed from C's declarations (`illumos` in `TestLayoutsPerPlatform`, `TestLockDesc`: version 1 reader mutex at 8, txnid at 32, version 2 reader mutex at 24 and `mti_format` `0x2ad72002`, readers at 128 in both; `TestLayoutsMatchCompiledC` takes `illumos-amd64` and `solaris-amd64` probe objects, which no script here builds yet); the robust-mutex tests count illumos and Solaris (`tests/lockfile`, `lmdb` `TestTxn_Commit_wrongThread`); `pwritev` and `O_DIRECT`: nothing to do (the commit gathers a run into one `pwrite` outside Linux, and copies are never opened with `O_DIRECT` here, "Design decisions"). Compile-checked only, without cgo (no illumos or Solaris C toolchain here; PLAN.md "Android, illumos, Solaris, iOS"); the tools, link line, OmniOS VM and CI: not applicable |
+| `8530349` (merged in `8d89e84`) | every Apple system built as macOS (`target_vendor = "apple"`: named semaphores, `F_FULLFSYNC`, `F_NOCACHE`); the SysV code of the macOS tests on macOS only (tvOS and watchOS have no `fork`) | Go has `darwin` and `ios` only, and `GOOS=ios` builds the darwin files, so iOS had macOS's locks and syncs already; one check named `darwin`: the `F_FULLFSYNC` after the meta page's `O_DSYNC` write (C's `__APPLE__` in `mdb_env_write_meta`) tested `runtime.GOOS == "darwin"`, false on iOS, now `sys.DSyncNeedsFdatasync` (`darwin` or `ios`). The SysV code stays in iOS builds (the SDK has `semget`; no iOS lock file uses it). Compile-checked: `ios/arm64` and `ios/amd64` vet, build and `go test -c` of both modules with cgo against Xcode's SDKs; without cgo the libraries compile (PLAN.md "Android, illumos, Solaris, iOS") |
+| `9f2140d` | rlmdb-capi's README rewritten as a user guide, its details moved to `rlmdb-capi/DETAILS.md`; `os/unix.rs`: one comment's pointer to that file | the comment of rlmdb's `DataMap` has no counterpart here (`sys.DataMap` cites no rlmdb-capi document); this port's pointers to sections that moved follow (`AGENTS.md` sources of truth, `lmdb/DEVIATIONS.md`) |
+
 ## Open items
 
 * `MemLock` doubles as the test stand-in for the lock file; the real
@@ -776,6 +792,9 @@ Divergences from rlmdb on the BSDs (none changes a file):
   their lock-file layouts checked against C compiled for them
   (`scripts/bsd-cc-check.sh`); FreeBSD 15.1 and OpenBSD 7.9 arm64
   tested, the others not run (PLAN.md "The BSDs").
+* Android, illumos, Solaris and iOS: compile-checked only (PLAN.md
+  "Android, illumos, Solaris, iOS"); `shared_cgo.go` has not been
+  compiled against bionic or the C library of illumos or Solaris yet.
 * Big-endian: the root module and the tests module (C oracles built in
   the container) pass on s390x under QEMU user emulation
   (`LINUX_TEST_IMAGE=golang:1.25-trixie LINUX_TEST_PLATFORM=linux/s390x
