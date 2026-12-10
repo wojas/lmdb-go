@@ -74,14 +74,16 @@ func (v Format) String() string {
 }
 
 // DefaultFormatEnvVar is the environment variable consulted for the
-// process-wide default format when SetDefaultFormat has not been called.
-// Accepted values: "09", "9", "0.9", "10", "1.0"; others are ignored.  It is
-// read whenever a new database is created.
+// process-wide default format when SetDefaultFormat has not been called:
+// RLMDB_DEFAULT_FORMAT, rlmdb's variable, with rlmdb's values "0.9" and
+// "1.0"; others are ignored.  It is read whenever a new database is
+// created, unless the Env does not read the environment variables
+// (Env.ReadEnvironment, IgnoreEnvVar, a setuid or setgid process).
 //
-// The variable is experimental, as in lmdb-go v2 and rlmdb (whose
-// RLMDB_DEFAULT_FORMAT it mirrors): a stray setting silently creates LMDB 1.0
-// databases that LMDB 0.9 programs cannot open.  Programs should prefer
-// Env.SetFormat or SetDefaultFormat.
+// The variable is experimental, as in lmdb-go v2 and rlmdb: a stray setting
+// silently creates LMDB 1.0 databases that LMDB 0.9 programs cannot open.
+// Programs should prefer Env.SetFormat or SetDefaultFormat.  (lmdb-go v2
+// names it LMDBGO_DEFAULT_FORMAT; this implementation shares rlmdb's.)
 const DefaultFormatEnvVar = engine.DefaultFormatEnv
 
 // ErrInvalidFormat is returned when a Format value is not V09 or V10.
@@ -101,7 +103,8 @@ var ErrFormatConflict = errors.New("lmdb: existing database format does not matc
 // SetDefaultFormat sets the process-wide default format used when Env.Open
 // creates a new database and no format was requested on the Env.
 // Passing FormatUnknown reverts to the built-in behavior (the
-// DefaultFormatEnvVar environment variable, or V09).
+// DefaultFormatEnvVar environment variable, or V09).  It wins over the
+// variable.
 //
 // The default is V09: while LMDB 0.9 remains what distributions and other
 // tools ship, databases created in the 0.9 format stay readable by them.
@@ -115,9 +118,13 @@ func SetDefaultFormat(v Format) error {
 	return nil
 }
 
-// defaultFormat is the format of new databases that do not ask for one:
-// SetDefaultFormat wins over DefaultFormatEnvVar, which wins over V09.
-func defaultFormat() Format { return Format(engine.DefaultFormat()) }
+// newEnvFormat is the format a new database opened by env would get, as
+// things stand now: the request of SetFormat, else SetDefaultFormat's,
+// else DefaultFormatEnvVar's if env reads the environment variables, else
+// V09.  The caller holds closeLock.
+func (env *Env) newEnvFormat() Format {
+	return Format(engine.NewEnvFormat(format.Format(env.reqFormat), !env.ignoreEnv))
+}
 
 // EnvVersion describes the LMDB release whose format and behaviour an Env
 // matches.

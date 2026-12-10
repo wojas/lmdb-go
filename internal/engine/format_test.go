@@ -75,22 +75,7 @@ func TestFormatSelection(t *testing.T) {
 	}
 	env.Close()
 	SetDefaultFormat(0)
-	for _, v := range []string{"1.0", "10"} {
-		t.Setenv(DefaultFormatEnv, v)
-		if DefaultFormat() != format.V10 {
-			t.Fatal(v, DefaultFormat())
-		}
-	}
-	for _, v := range []string{"0.9", "09", "9"} {
-		t.Setenv(DefaultFormatEnv, v)
-		if DefaultFormat() != format.V09 {
-			t.Fatal(v, DefaultFormat())
-		}
-	}
-	t.Setenv(DefaultFormatEnv, "bogus")
-	if DefaultFormat() != format.V09 {
-		t.Fatal(DefaultFormat())
-	}
+	// The variable: variables_test.go.
 	// Not an LMDB file.
 	bad := t.TempDir()
 	must(t, os.WriteFile(filepath.Join(bad, "data.mdb"), make([]byte, 4096), 0o644))

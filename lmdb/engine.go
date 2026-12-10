@@ -49,6 +49,7 @@ func (env *Env) open(path string, flags uint, mode os.FileMode) error {
 	opts := env.opts
 	opts.Flags |= uint32(flags)
 	opts.Format = format.Format(env.reqFormat)
+	opts.ReadEnvironment = !env.ignoreEnv
 	opts.Mode = mode
 	opts.OpenLock = openLock
 	e, err := engine.Open(path, opts)
@@ -156,16 +157,16 @@ func (env *Env) setFlags(flags uint, on bool) error {
 }
 
 // maxKeySize is mdb_env_get_maxkeysize as rlmdb's C API has it: the open
-// environment's limit; before Open 511, the LMDB 0.9 limit, unless LMDB 1.0
-// was requested, then the 1.0 limit of the page size a new environment
-// would get (C 1.0 returns 0 before the open).
+// environment's limit; before Open that of the format a new environment
+// would get (Env.newEnvFormat): 511, the LMDB 0.9 limit, or the 1.0 limit
+// of the page size it would get (C 1.0 returns 0 before the open).
 func (env *Env) maxKeySize() int {
 	env.closeLock.RLock()
 	defer env.closeLock.RUnlock()
 	if e := env.eng.Load(); e != nil {
 		return e.MaxKeySize()
 	}
-	if env.reqFormat == V10 {
+	if env.newEnvFormat() == V10 {
 		psize := env.opts.PageSize
 		if psize == 0 {
 			psize = min(sys.OSPageSize(), format.LayoutV10.MaxPageSize)

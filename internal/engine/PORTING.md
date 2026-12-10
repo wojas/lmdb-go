@@ -120,11 +120,22 @@ Ahead of the sync point: rlmdb's two-phase commit (`328d805`,
   `Env.Info`). `ReaderInfo` lives in `internal/format` so that lockfile can
   implement the interface without importing engine. `OpenLockFunc` must
   return a nil interface (not a typed nil pointer) for "no lock file".
-* The environment variable for the default format is lmdb-go v2's
-  `LMDBGO_DEFAULT_FORMAT` (`engine.DefaultFormatEnv`, v2's values `0.9`,
-  `09`, `9`, `1.0`, `10`) with the semantics of rlmdb's
-  `RLMDB_DEFAULT_FORMAT` (experimental; read at every open of a new
-  environment).
+* rlmdb's environment variables (`variables.go`) keep rlmdb's names, so
+  that one setting serves C programs on rlmdb, rlmdb's tools and Go
+  programs on a host: `RLMDB_FEATURES`, `RLMDB_IGNORE_ENV` and the
+  experimental `RLMDB_DEFAULT_FORMAT` (rlmdb's values `0.9` and `1.0`
+  only). lmdb-go v2's `LMDBGO_DEFAULT_FORMAT` is not read (owner's
+  decision). The engine reads them only with `Options.ReadEnvironment`,
+  as rlmdb's Rust API; the public API sets it unless the program calls
+  `Env.ReadEnvironment(false)`, as rlmdb's C API
+  (`rlmdb_env_read_environment`). A setuid or setgid process reads none
+  (`sys.SecureGetenv`: `AT_SECURE` from the auxiliary vector on Linux and
+  Android through `unix.Auxv`, `issetugid` on macOS and the BSDs, the
+  real and effective ids elsewhere; no cgo). The opt-in features
+  (`feature.go`) follow rlmdb's core; the errors carry no name (rlmdb's
+  C API has none either), so `Open` returns `UnknownFeature` or
+  `FeatureIsFixed` (rlmdb's codes, -30600 and -30601) as `mdb_env_open`
+  does in rlmdb's C library.
 
 * The transaction's DB table is as long as the environment's DBI table
   when the transaction begins (`me_numdbs`, at least `minDBTable`, 16
@@ -641,7 +652,7 @@ libraries (`librlmdb` and two `liblmdb` stand-ins) and ship LMDB 1.0's
 | `555309b` | a move after a failed search sets the sub-cursor up from the node (row 59) | ported (`reenterDups`; `TestMovesAfterAFailedSearch`); rlmdb's cursor differentials against C that accept C's stale walk: not needed here (the write differential moves a cursor whose search failed with `MDB_FIRST` first, and no read differential walks after a failed search) |
 | `1a4625b` | the model moves cursors after failed searches (row 59) | ported to `FuzzWriteModel` (`fzPos.missed` replaces `fzPos.lost`) |
 | `c6c4fdf` | moves after a failed search against C and rlmdb (row 59) | ported (`tests/engine` `TestCgoMovesAfterAFailedSearch` against C 0.9 through `tests/cgolmdb`; the cases C crashes on against the Go engine only) |
-| `7714524` | a fallback format for new environments that ask for none | not applicable: it serves rlmdb's 1.0 stand-in library; here the chain is the request (`SetFormat`), the process default (`SetDefaultFormat`), `LMDBGO_DEFAULT_FORMAT`, then 0.9, as rlmdb's without a fallback |
+| `7714524` | a fallback format for new environments that ask for none | not applicable: it serves rlmdb's 1.0 stand-in library; here the chain is the request (`SetFormat`), the process default (`SetDefaultFormat`), `RLMDB_DEFAULT_FORMAT` (`LMDBGO_DEFAULT_FORMAT` at that sync), then 0.9, as rlmdb's without a fallback |
 | `0e596dd`, `0274572`, `4c0d0d9`, `bfe083a`, `d0dfb7e`, `51e5c78`, `b0f25c4`, `304122c`, `bd3fee0`, `8992e10` | the C libraries, LMDB 1.0's 13 functions, their installation, headers, versions and docs | not applicable (no C API here; `Version` stays 0.9.90) |
 | `5baa6ca` | `RoCursor::is_db` and `RwCursor::is_db`, LMDB 1.0's `mdb_cursor_is_db` | already there in the engine with the same meaning (`Cursor.IsDB`); no API in package `lmdb`, as lmdb-go v2 has none |
 | `4cfda85` | a new database's record goes where C's `mdb_dbi_open` puts it | already there (`findOrCreateNamedDB`, `f19cfe7`); comments aligned |

@@ -92,7 +92,7 @@ type Options struct {
 	Flags uint32
 	// Format requests a data-file format (0: none). An existing file keeps
 	// its format; asking for the other is MDB_VERSION_MISMATCH. A new
-	// environment gets this format, else DefaultFormat().
+	// environment gets this format, else NewEnvFormat's.
 	Format format.Format
 	// PageSize is 1.0's mdb_env_set_pagesize for a new 1.0 environment (0:
 	// the OS page size). EINVAL for 0.9 or a size that is not a power of
@@ -103,6 +103,15 @@ type Options struct {
 	// OpenLock opens the lock file (lockfile.Open). Required unless
 	// MDB_NOLOCK is set.
 	OpenLock OpenLockFunc
+	// ReadEnvironment makes Open read rlmdb's environment variables
+	// (variables.go): FeaturesEnv and the experimental DefaultFormatEnv,
+	// unless IgnoreEnv is set or the process runs privileged. Off unless
+	// set, as in rlmdb's Rust API; the public API sets it unless the
+	// program turns it off, as rlmdb's C API does.
+	ReadEnvironment bool
+	// Features is what the program asked for, feature by feature
+	// (feature.go); it wins over FeaturesEnv.
+	Features FeatureRequests
 }
 
 // Env is an open LMDB environment (MDB_env). Its methods may be called
@@ -148,6 +157,10 @@ type Env struct {
 	// in-memory region).
 	writerMu sync.Mutex
 	writer   writerState
+
+	// features are the opt-in features on in this handle (feature.go),
+	// as Open resolved them.
+	features featureSet
 
 	pageSize int
 	mapSize  atomic.Int64
@@ -245,6 +258,14 @@ func Open(path string, opts Options) (env *Env, err error) {
 		maxReaders > format.MaxReadersLimit || opts.MaxDBs > format.MaxDBsLimit {
 		return nil, syscall.EINVAL
 	}
+	// Not C: rlmdb's variables, then the features, before any file is
+	// touched (a feature error fails the open as a bad flag would).
+	vars := newVariables(opts.ReadEnvironment)
+	featureVar, hasFeatureVar := vars.get(FeaturesEnv)
+	features, err := resolveFeatures(opts.Features, featureVar, hasFeatureVar)
+	if err != nil {
+		return nil, err
+	}
 	mode := opts.Mode
 	if mode == 0 {
 		mode = 0o644
@@ -276,7 +297,7 @@ func Open(path string, opts Options) (env *Env, err error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Env{regKey: regKey, path: path}
+	e := &Env{regKey: regKey, path: path, features: features}
 	defer func() {
 		if err != nil {
 			e.release()
@@ -288,7 +309,7 @@ func Open(path string, opts Options) (env *Env, err error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := chooseFormat(found, hasFound, opts.Format)
+	f, err := chooseFormat(found, hasFound, opts.Format, vars)
 	if err != nil {
 		return nil, err
 	}
@@ -1181,8 +1202,9 @@ func sniffDataFile(dataPath string) (format.Format, bool, error) {
 
 // chooseFormat is the format to open with: the existing file's, which must
 // be the requested one if any (MDB_VERSION_MISMATCH: no conversion in
-// place), else the requested one, else DefaultFormat().
-func chooseFormat(found format.Format, hasFound bool, requested format.Format) (format.Format, error) {
+// place), else the requested one, else the default of new environments
+// with the variables vars (newEnvFormat).
+func chooseFormat(found format.Format, hasFound bool, requested format.Format, vars variables) (format.Format, error) {
 	switch {
 	case hasFound && requested != 0 && found != requested:
 		return 0, format.VersionMismatch
@@ -1194,50 +1216,7 @@ func chooseFormat(found format.Format, hasFound bool, requested format.Format) (
 		}
 		return requested, nil
 	}
-	return DefaultFormat(), nil
-}
-
-// DefaultFormatEnv is the environment variable that sets the format of new
-// environments that do not ask for one: lmdb-go v2's LMDBGO_DEFAULT_FORMAT,
-// with v2's values ("0.9", "09" or "9"; "1.0" or "10"). Experimental, as
-// v2's and rlmdb's RLMDB_DEFAULT_FORMAT, whose semantics it has: a stray
-// variable silently creates 1.0 files that C LMDB 0.9 cannot open; prefer
-// SetDefaultFormat. Read at every open of a new environment; other values
-// are ignored.
-const DefaultFormatEnv = "LMDBGO_DEFAULT_FORMAT"
-
-// formatFromEnv parses a value of DefaultFormatEnv as lmdb-go v2 does.
-func formatFromEnv(v string) (format.Format, bool) {
-	switch v {
-	case "0.9", "09", "9":
-		return format.V09, true
-	case "1.0", "10":
-		return format.V10, true
-	}
-	return 0, false
-}
-
-var processDefaultFormat atomic.Uint32
-
-// SetDefaultFormat sets the format of new environments of this process
-// that do not ask for one (0 removes it). It takes precedence over
-// DefaultFormatEnv. An existing data file always keeps its format.
-func SetDefaultFormat(f format.Format) { processDefaultFormat.Store(uint32(f)) }
-
-// ProcessDefaultFormat is the format SetDefaultFormat set, or 0.
-func ProcessDefaultFormat() format.Format { return format.Format(processDefaultFormat.Load()) }
-
-// DefaultFormat is the format a new environment gets when it does not ask
-// for one: the process default, else DefaultFormatEnv if it names a
-// format, else LMDB 0.9.
-func DefaultFormat() format.Format {
-	if f := ProcessDefaultFormat(); f != 0 {
-		return f
-	}
-	if f, ok := formatFromEnv(os.Getenv(DefaultFormatEnv)); ok {
-		return f
-	}
-	return format.V09
+	return newEnvFormat(vars), nil
 }
 
 // validSetPageSize is the check of 1.0's mdb_env_set_pagesize.

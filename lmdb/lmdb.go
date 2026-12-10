@@ -38,7 +38,8 @@ that of the 1.0.x series, which are mutually incompatible.  The format of an
 Env is decided at Open: an existing database is always opened in its on-disk
 format (see SniffFormat), while a new database uses the format requested with
 Env.SetFormat or the process-wide default (V09 unless changed with
-SetDefaultFormat or the LMDBGO_DEFAULT_FORMAT environment variable).
+SetDefaultFormat or the experimental RLMDB_DEFAULT_FORMAT environment
+variable).
 Databases of both formats can be open simultaneously in one process.  lmdb-go
 never converts a database between formats; migrating means dumping with an
 environment of one format and loading into another.
@@ -186,5 +187,7 @@ func VersionString() string {
 // above every C release so that a program can tell this implementation from C
 // LMDB, as rlmdb's C library does with 0.9.85 ("LMDB 0.9.85: (rlmdb
 // <version>)", rlmdb DUAL_FORMAT.md); 90 reads as "go".  Env.EngineVersion
-// says which C release an open environment's data format matches.
-const versionString = "LMDB 0.9.90: (lmdb-go, Go port of rlmdb)"
+// says which C release an open environment's data format matches.  The
+// opt-in features of this build come last, as in rlmdb's version line
+// ("; features: name", see Features).
+var versionString = "LMDB 0.9.90: (lmdb-go, Go port of rlmdb" + featuresVersion() + ")"

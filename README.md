@@ -69,6 +69,12 @@ BSDs, build them with cgo). Read the API documentation with
   `mdb_env_rollback`, for both formats, as `Txn.Prepare` and
   `Env.Rollback` (an addition: lmdb-go v1 and v2 have no API for them; see
   [DEVIATIONS.md](lmdb/DEVIATIONS.md)).
+* **Opt-in features.** rlmdb's opt-in features (behaviour C LMDB does not
+  have, chosen per `Env`, never stored in the files) and its environment
+  variables (`RLMDB_FEATURES`, `RLMDB_IGNORE_ENV`, the experimental
+  `RLMDB_DEFAULT_FORMAT`), with the API of rlmdb's C library:
+  `Env.EnableFeature`, `Env.ReadEnvironment`, ... (see
+  [DEVIATIONS.md](lmdb/DEVIATIONS.md)).
 * **Sharing.** Go processes share environments with C LMDB 0.9 and 1.0 and
   with rlmdb: writers exclude each other, readers see each other in the
   reader table, and on Linux, FreeBSD and Windows, and on OpenBSD with

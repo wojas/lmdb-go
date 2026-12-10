@@ -26,9 +26,26 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   `V09`, `V10`, `SetDefaultFormat`, `Env.SetFormat`, `Env.Format`,
   `Env.EngineVersion`, `EnvVersion`, `SniffFormat`, `ErrFormatConflict`,
   `ErrFormatUnsupported`, `ErrInvalidFormat`, `ErrVersionUndetermined`,
-  `DefaultFormatEnvVar` (`LMDBGO_DEFAULT_FORMAT`, experimental as in v2:
-  a stray value creates 1.0 files that 0.9 programs cannot open),
-  `PrevSnapshot`, and LMDB 1.0's error codes (`Problem` ... `AddrBusy`).
+  `DefaultFormatEnvVar` (experimental as in v2: a stray value creates 1.0
+  files that 0.9 programs cannot open; it is rlmdb's
+  `RLMDB_DEFAULT_FORMAT` with rlmdb's values `0.9` and `1.0`, not v2's
+  `LMDBGO_DEFAULT_FORMAT`, and is read under the rules of rlmdb's
+  variables, see the next item), `PrevSnapshot`, and LMDB 1.0's error
+  codes (`Problem` ... `AddrBusy`).
+* Opt-in features and rlmdb's environment variables, with the API of
+  rlmdb's C library (`rlmdb.h`) in lmdb-go's style: `Features`,
+  `FeatureDefault`, `FeatureInfo`, `FeatureState` (`FeatureOff`,
+  `FeatureOn`, `FeatureFixed`), `Env.EnableFeature`,
+  `Env.DisableFeature`, `Env.FeatureEnabled`, `Env.ReadEnvironment`,
+  `FeaturesEnvVar` (`RLMDB_FEATURES`), `IgnoreEnvVar`
+  (`RLMDB_IGNORE_ENV`), and rlmdb's error codes `UnknownFeature` and
+  `FeatureIsFixed`. A feature changes what this implementation does, never
+  what C can read; it is a setting of one `Env`, not stored in the files.
+  As in rlmdb's C library, `Open` reads the variables unless the program
+  calls `Env.ReadEnvironment(false)` or `RLMDB_IGNORE_ENV` is set, and a
+  setuid or setgid process reads none; a feature name `Open` does not know
+  in `RLMDB_FEATURES` fails it with `UnknownFeature` before any file is
+  touched. `VersionString` lists the features of the build.
 * `Env.SetPageSize(int) error`: the page size of a new LMDB 1.0
   environment (C 1.0's `mdb_env_set_pagesize`, rlmdb's
   `rlmdb_env_set_pagesize`); `EINVAL` at `Open` for an LMDB 0.9 one.
@@ -63,7 +80,9 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
 ## Behaviour that differs
 
 * **Version.** `Version()` reports 0, 9, 90 and `VersionString()`
-  `LMDB 0.9.90: (lmdb-go, Go port of rlmdb)`: the 0.9 series whose API
+  `LMDB 0.9.90: (lmdb-go, Go port of rlmdb; features: ...)`, with the
+  opt-in features of the build as rlmdb's version line lists them: the
+  0.9 series whose API
   and default format this is, with a patch level above every C release so
   that programs can tell the two apart (rlmdb's C library reports 0.9.85
   for the same reason; 90 reads as "go"). v1 reported its bundled C

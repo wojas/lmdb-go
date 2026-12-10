@@ -75,9 +75,12 @@ type Env struct {
 	// The settings of mdb_env_set_* made before Open (C keeps them in the
 	// MDB_env that mdb_env_create returns; here Open hands them to the
 	// engine): map size, readers, DBs, page size and the flags of
-	// SetFlags.  reqFormat is the format requested with SetFormat.
+	// SetFlags, and the feature requests (EnableFeature).  reqFormat is
+	// the format requested with SetFormat; ignoreEnv is ReadEnvironment
+	// turned off.
 	opts      engine.Options
 	reqFormat Format
+	ignoreEnv bool
 
 	// txns are the engine states of ended read transactions, cursors those
 	// of closed read cursors: their memory is reused

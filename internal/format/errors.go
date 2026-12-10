@@ -14,7 +14,8 @@ import (
 )
 
 // Errno is one of LMDB's own return codes (MDB_KEYEXIST ... MDB_BAD_DBI,
-// and LMDB 1.0's MDB_PROBLEM ... MDB_ADDR_BUSY).
+// and LMDB 1.0's MDB_PROBLEM ... MDB_ADDR_BUSY), or one of rlmdb's
+// (RLMDB_UNKNOWN_FEATURE, RLMDB_FEATURE_IS_FIXED).
 type Errno int32
 
 // The LMDB return codes, lmdb.h "errors".
@@ -56,6 +57,11 @@ const (
 	AddrBusy      Errno = -30769 // MDB_ADDR_BUSY
 	// LastErrCode10 is MDB_LAST_ERRCODE of LMDB 1.0.
 	LastErrCode10 = AddrBusy
+
+	// rlmdb's own codes (rlmdb.h, rlmdb consts.rs), for the opt-in
+	// features (internal/engine/feature.go).
+	UnknownFeature Errno = -30600 // RLMDB_UNKNOWN_FEATURE
+	FeatureIsFixed Errno = -30601 // RLMDB_FEATURE_IS_FIXED
 )
 
 var errTexts = [...]string{
@@ -96,14 +102,18 @@ var errTexts = [...]string{
 func (e Errno) Error() string { return Strerror(int(e)) }
 
 // Strerror is mdb_strerror: LMDB's text for its own codes (both
-// releases'), "Successful return: 0" for 0, the C library's text for
-// errno values.
+// releases'), and rlmdb's for its codes (rlmdb error.rs strerror),
+// "Successful return: 0" for 0, the C library's text for errno values.
 func Strerror(code int) string {
 	switch {
 	case code == 0:
 		return "Successful return: 0"
 	case code >= int(KeyExist) && code <= int(LastErrCode10):
 		return errTexts[code-int(KeyExist)]
+	case code == int(UnknownFeature):
+		return "RLMDB_UNKNOWN_FEATURE: Unknown feature"
+	case code == int(FeatureIsFixed):
+		return "RLMDB_FEATURE_IS_FIXED: Feature cannot be disabled"
 	case code < 0:
 		return "Invalid error code"
 	}
@@ -125,6 +135,13 @@ func Code(err error) int {
 		return int(se)
 	}
 	return int(syscall.EIO)
+}
+
+// IsCode reports whether code is one of the codes Errno has: LMDB's
+// (both releases') or rlmdb's.
+func IsCode(code int) bool {
+	return code >= int(KeyExist) && code <= int(LastErrCode10) ||
+		code == int(UnknownFeature) || code == int(FeatureIsFixed)
 }
 
 // FromCode is the inverse of Code: an Errno for LMDB's codes, a

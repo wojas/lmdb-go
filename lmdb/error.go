@@ -71,6 +71,12 @@ const (
 	EnvBusy       Errno = Errno(format.EnvBusy)
 	IsReadonly    Errno = Errno(format.IsReadonly)
 	AddrBusy      Errno = Errno(format.AddrBusy)
+
+	// rlmdb's codes for the opt-in features (rlmdb.h): a feature name this
+	// build does not know (RLMDB_UNKNOWN_FEATURE), and disabling a feature
+	// that is always on (RLMDB_FEATURE_IS_FIXED).  See Features.
+	UnknownFeature Errno = Errno(format.UnknownFeature)
+	FeatureIsFixed Errno = Errno(format.FeatureIsFixed)
 )
 
 // Errno is an error type that represents the (unique) errno values defined by
@@ -88,7 +94,8 @@ const (
 type Errno int32
 
 // minimum and maximum values produced for the Errno type. syscall.Errnos of
-// other values may still be produced.
+// other values may still be produced.  rlmdb's two codes (UnknownFeature,
+// FeatureIsFixed) lie below that range and are Errnos too (format.IsCode).
 const minErrno, maxErrno int32 = int32(KeyExist), int32(AddrBusy)
 
 func (e Errno) Error() string {

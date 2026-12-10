@@ -132,9 +132,13 @@ func TestEnv_existingFormatWins(t *testing.T) {
 	}
 }
 
+// defaultFormat is the format a new database of a new Env would get.
+func defaultFormat() Format { return new(Env).newEnvFormat() }
+
 func TestSetDefaultFormat(t *testing.T) {
-	// Explicit setter beats the environment variable.
-	t.Setenv(DefaultFormatEnvVar, "09")
+	// Explicit setter beats the environment variable (rlmdb's values,
+	// "0.9" and "1.0", not v2's "09" and "10").
+	t.Setenv(DefaultFormatEnvVar, "0.9")
 	if err := SetDefaultFormat(V10); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +158,7 @@ func TestSetDefaultFormat(t *testing.T) {
 	if got := defaultFormat(); got != V09 {
 		t.Errorf("default version %v (!= V09 from env var)", got)
 	}
-	t.Setenv(DefaultFormatEnvVar, "10")
+	t.Setenv(DefaultFormatEnvVar, "1.0")
 	if got := defaultFormat(); got != V10 {
 		t.Errorf("default version %v (!= V10 from env var)", got)
 	}
@@ -312,7 +316,7 @@ func TestVersion_Implementation(t *testing.T) {
 	if maj != 0 || min != 9 || patch != 90 {
 		t.Errorf("Version() = %d.%d.%d, want 0.9.90", maj, min, patch)
 	}
-	const want = "LMDB 0.9.90: (lmdb-go, Go port of rlmdb)"
+	const want = "LMDB 0.9.90: (lmdb-go, Go port of rlmdb; features: test-feature)"
 	if str != want || VersionString() != want {
 		t.Errorf("version string = %q / %q, want %q", str, VersionString(), want)
 	}

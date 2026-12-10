@@ -3,13 +3,17 @@
 
 package lmdb
 
-import "syscall"
+import (
+	"syscall"
+
+	"github.com/PowerDNS/lmdb-go/internal/format"
+)
 
 func operrno(op string, ret int) error {
 	if ret == success {
 		return nil
 	}
-	if minErrno <= int32(ret) && int32(ret) <= maxErrno {
+	if minErrno <= int32(ret) && int32(ret) <= maxErrno || format.IsCode(ret) {
 		return &OpError{Op: op, Errno: Errno(ret)}
 	}
 	return &OpError{Op: op, Errno: syscall.Errno(ret)}
