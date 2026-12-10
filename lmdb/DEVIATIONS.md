@@ -165,9 +165,23 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   reader slot, 64 MiB at the limit and 256 GiB at four billion (rlmdb
   row 60). An existing lock file with a larger table is still attached to
   with the count its size gives, as in C.
-* **Ignored flags.** `FixedMap`, `WriteMap`, `MapAsync` and `NoMemInit` are
+* **Ignored flags.** `FixedMap`, `MapAsync` and `NoMemInit` are
   accepted and ignored (`Flags` reports them), as in rlmdb: the map is
   read-only and never at a fixed address.
+* **`WriteMap` without a writable map.** Pages are written with `pwrite`,
+  as without the flag, and the files are byte for byte those written
+  without it; C with the flag also extends the data file to the map size,
+  the port leaves it as long as a writer without the flag does. What the
+  flag changes through the API is C's (rlmdb `a3e2d28`): nested
+  transactions are refused (`BeginTxn` with a parent and `Txn.Sub` return
+  `BadTxn`, C 0.9's code, and the parent stays usable), `SetFlags` and
+  `UnsetFlags` cannot change it (`EINVAL`), a `Readonly` open drops it
+  (`Flags` does not report it). On OpenBSD an `Open` for writing with
+  `WriteMap` fails with `ENOTSUP`, before any file is touched: OpenBSD
+  keeps a file's maps apart from what `pwrite` writes, so a process that
+  took the flag but writes with `pwrite` would be the mixing of processes
+  with and without the flag that `lmdb.h` forbids, next to C processes
+  that write through their map (rlmdb `4b26033`). v1 used a writable map.
 * **Settings before `Open`** (as lmdb-go v2): `NewEnv` does not create the
   environment; `SetMapSize`, `SetMaxReaders`, `SetMaxDBs`, `SetFlags`,
   `SetFormat` and `SetPageSize` are kept for `Open`, and `Flags` before

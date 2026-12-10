@@ -13,8 +13,8 @@ const (
 	NoSync       uint32 = 0x10000   // MDB_NOSYNC
 	ReadOnly     uint32 = 0x20000   // MDB_RDONLY
 	NoMetaSync   uint32 = 0x40000   // MDB_NOMETASYNC
-	WriteMap     uint32 = 0x80000   // MDB_WRITEMAP: accepted, ignored
-	MapAsync     uint32 = 0x100000  // MDB_MAPASYNC: accepted, ignored
+	WriteMap     uint32 = 0x80000   // MDB_WRITEMAP: no writable map, C's limits (no nested txns); ENOTSUP for writing on OpenBSD
+	MapAsync     uint32 = 0x100000  // MDB_MAPASYNC: accepted, ignored (flushes a writable map in C)
 	NoTLS        uint32 = 0x200000  // MDB_NOTLS: always the behaviour here
 	NoLock       uint32 = 0x400000  // MDB_NOLOCK
 	NoReadahead  uint32 = 0x800000  // MDB_NORDAHEAD

@@ -220,6 +220,12 @@ func Open(path string, opts Options) (env *Env, err error) {
 	if readOnly {
 		// Silently ignore WRITEMAP when we're only getting read access.
 		flags &^= format.WriteMap
+	} else if flags&format.WriteMap != 0 {
+		// Not C: refused where the OS keeps maps and descriptors apart
+		// (OpenBSD), before any file is touched (sys.CheckWriteMap).
+		if err := sys.CheckWriteMap(); err != nil {
+			return nil, err
+		}
 	}
 	noSubdir := flags&format.NoSubdir != 0
 	noLock := flags&format.NoLock != 0

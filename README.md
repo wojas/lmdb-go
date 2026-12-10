@@ -103,8 +103,9 @@ BSDs, build them with cgo). Read the API documentation with
 * **Version.** `lmdb.Version()` reports 0.9.90, above every C 0.9 release, so
   programs can tell this implementation from C.
 
-Differences from lmdb-go v1 on C (a few v1 bugs not kept, ignored flags such
-as `WriteMap`, stricter checks on ended handles) are listed in
+Differences from lmdb-go v1 on C (a few v1 bugs not kept, ignored flags,
+`WriteMap` without a writable map, stricter checks on ended handles) are
+listed in
 [lmdb/DEVIATIONS.md](lmdb/DEVIATIONS.md).
 
 ## Performance

@@ -42,9 +42,20 @@ const (
 
 // beginNested is mdb_txn_begin(env, parent, 0): begin a transaction nested
 // in t. Children can be nested further. MDB_BAD_TXN if t has failed or has
-// a child.
+// a child, and in an environment opened with MDB_WRITEMAP (C's code in
+// 0.9; nothing changes).
 func (t *Txn) beginNested() (*Txn, error) {
 	if t.w == nil {
+		return nil, format.BadTxn
+	}
+	// C ORs the environment's MDB_WRITEMAP into every transaction's flags
+	// and refuses a child for it as for a blocked parent (MDB_BAD_TXN in
+	// 0.9; 1.0 returns EINVAL): lmdb.h says the flag is incompatible with
+	// nested transactions. The port does not write through a map, but a
+	// program that uses the flag behaves as it would with C (rlmdb
+	// a3e2d28). The flag cannot change while the environment is open, and
+	// the parent stays usable.
+	if t.env.flags.Load()&format.WriteMap != 0 {
 		return nil, format.BadTxn
 	}
 	if err := t.checkUsable(); err != nil {
