@@ -176,10 +176,19 @@ func copy10(t testing.TB, dir, name string) string {
 	}
 	// On Windows C opens the copy target unbuffered (rlmdb KNOWN_C_BUGS.md
 	// row 34), which fails for pages smaller than the disk's sectors: the
-	// base is the Go engine's copy then (the same bytes).
+	// base is the Go engine's copy then (the same bytes). C's failed copy
+	// leaves its data file behind, and the copy target must not exist
+	// (CREATE_NEW, as in C): start from an empty directory, as rlmdb's
+	// copy10 does.
 	code, _, errs := runIO(t, "mdb_copy10", nil, dir, dst)
 	if code != 0 && runtime.GOOS == "windows" && strings.Contains(errs, "copying failed, error 87 ") {
 		t.Logf("SKIPPED: C 1.0's mdb_copy cannot write these pages unbuffered (row 34); the base is Go's copy")
+		if err := os.RemoveAll(dst); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dst, 0o755); err != nil {
+			t.Fatal(err)
+		}
 		env := openGo(t, dir, format.ReadOnly)
 		defer env.Close()
 		if err := env.Copy(dst, 0); err != nil {
