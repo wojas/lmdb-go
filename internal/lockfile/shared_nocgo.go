@@ -1,8 +1,8 @@
-//go:build (linux || freebsd || openbsd || netbsd || dragonfly) && !cgo
+//go:build (linux || freebsd || solaris || openbsd || netbsd || dragonfly) && !cgo
 
 // The counterpart of shared_cgo.go and, on OpenBSD, NetBSD and DragonFly,
 // of sem.go and sysv.go, for builds without cgo: the shared locks are
-// pthread mutexes (Linux, FreeBSD) or POSIX and SysV semaphores (the other
+// pthread mutexes (Linux, Android, FreeBSD, illumos, Solaris) or POSIX and SysV semaphores (the other
 // BSDs), which only cgo reaches (their size and protocol are the C
 // library's), so without cgo there are none. The package still builds;
 // Open returns ErrNoSharedLocks, and environments without a lock file
@@ -16,7 +16,8 @@ import "os"
 const (
 	sharedLocksAvailable = false
 	// sizeof(pthread_mutex_t) is unknown without cgo, and with it the
-	// Linux and FreeBSD lock-file layouts (LayoutFor returns nil there).
+	// lock-file layouts of the systems with mutexes (LayoutFor returns nil
+	// there).
 	mutexSize  = 0
 	mutexAlign = 1
 )

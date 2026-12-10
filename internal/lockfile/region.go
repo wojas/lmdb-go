@@ -283,25 +283,29 @@ func (r *Region) MaxReaders() uint32 { return r.maxReaders }
 // for a write transaction: other writers, threads or processes, C or Go,
 // wait until UnlockWriter.
 //
-// The writer lock is a robust pthread mutex on Linux and FreeBSD and a
-// named mutex on Windows, each of which belongs to the OS thread that
-// locked it. LockWriter therefore pins the calling goroutine to its OS
-// thread (runtime.LockOSThread; pins nest, so a caller that pinned already
-// is fine) until UnlockWriter, which must be called by the same goroutine.
-// On macOS and the other BSDs the lock is a semaphore and the pin is not
+// The writer lock is a robust pthread mutex on Linux, FreeBSD, illumos and
+// Solaris (on Android a pthread mutex that is not robust) and a named
+// mutex on Windows, each of which belongs to the OS thread that locked it.
+// LockWriter therefore pins the calling goroutine to its OS thread
+// (runtime.LockOSThread; pins nest, so a caller that pinned already is
+// fine) until UnlockWriter, which must be called by the same goroutine. On
+// macOS and the other BSDs the lock is a semaphore and the pin is not
 // needed, but it is kept for the same semantics everywhere. If the
-// goroutine exits holding a mutex, its thread ends (Linux, FreeBSD,
-// Windows), and the next locker anywhere recovers as from a dead process;
-// but Go never ends the main thread, so a goroutine that exits there
-// holding the lock leaves it held until the process exits.
+// goroutine exits holding a robust mutex, its thread ends (Linux, FreeBSD,
+// illumos, Solaris, Windows), and the next locker anywhere recovers as
+// from a dead process; but Go never ends the main thread, so a goroutine
+// that exits there holding the lock leaves it held until the process
+// exits. On Android a writer that dies holding the mutex leaves it held, as
+// with the semaphores of macOS.
 //
-// If the previous owner died holding the lock (Linux and FreeBSD,
-// EOWNERDEAD; Windows, WAIT_ABANDONED; the SysV semaphores of version 2
-// lock files on OpenBSD, NetBSD and DragonFly, the flag the holder left
-// set), this repairs the state as mdb_mutex_failed does for the writer: it
-// publishes newestTxnid() (the txnid of the newest meta page) in mti_txnid,
-// so that the next writer cannot overwrite pages that meta refers to,
-// clears the slots of dead readers, and marks the mutex consistent. If any
+// If the previous owner died holding the lock (Linux, FreeBSD, illumos and
+// Solaris, EOWNERDEAD; Windows, WAIT_ABANDONED; the SysV semaphores of
+// version 2 lock files on OpenBSD, NetBSD and DragonFly, the flag the
+// holder left set), this repairs the state as mdb_mutex_failed does for
+// the writer: it publishes newestTxnid() (the txnid of the newest meta
+// page) in mti_txnid, so that the next writer cannot overwrite pages that
+// meta refers to, clears the slots of dead readers, and marks the mutex
+// consistent. If any
 // step fails, the lock is released without being marked consistent, which
 // leaves a robust mutex permanently unusable (ENOTRECOVERABLE) rather than
 // letting a writer work on unrepaired state (a Windows mutex or a SysV
@@ -630,9 +634,10 @@ func (r *Region) Header() HeaderSnapshot {
 // Windows they are released explicitly first, as C does).
 //
 // If a goroutine still holds the writer lock (LockWriter without
-// UnlockWriter) and the lock is a robust mutex in the file (Linux,
-// FreeBSD), the mapping is left in place: the holding thread's robust list
-// points into it, and the kernel reads that list when the thread exits.
+// UnlockWriter) and the lock is a mutex in the file (Linux, Android,
+// FreeBSD, illumos, Solaris), the mapping is left in place: the holding
+// thread's robust list points into it, and the kernel reads that list when
+// the thread exits.
 // Other locks are not in the mapping (semaphores, Windows mutexes), so it
 // is removed as C removes it; on Windows a mapped file cannot be deleted.
 func (r *Region) Close() error {

@@ -346,7 +346,8 @@ func TestReaderCheckAcrossImplementations(t *testing.T) {
 // DragonFly, is released by SEM_UNDO, and the flag the holder left set
 // tells the next one, as MDB_OWNERDEAD).
 func TestWriterKilledHoldingLock(t *testing.T) {
-	robust := runtime.GOOS == "linux" || runtime.GOOS == "freebsd" || runtime.GOOS == "windows"
+	robust := runtime.GOOS == "linux" || runtime.GOOS == "freebsd" || runtime.GOOS == "illumos" ||
+		runtime.GOOS == "solaris" || runtime.GOOS == "windows"
 	if robust && os.Getenv("LMDB_TEST_NO_ROBUST_MUTEX") != "" {
 		// QEMU user emulation has no robust futexes (in C too): the dead
 		// owner is never reported (scripts/linux-test.sh).
