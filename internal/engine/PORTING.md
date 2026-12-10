@@ -637,12 +637,60 @@ libraries (`librlmdb` and two `liblmdb` stand-ins) and ship LMDB 1.0's
 LMDB 1.0's two-phase commit, ported before the next sync (the owner chose
 the API, `lmdb/DEVIATIONS.md`). rlmdb's later commits for it (`cbc01d4`
 the write differential, `78bd864` the interop scenario, `efe64c0` docs,
-`9ff9be3` C test programs) come with that sync: they need a newer oracle.
+`9ff9be3` C test programs) came with the oracle at `bd52132` ("Sync with
+rlmdb `c263389..bd52132`: tests, interop, CI" below).
 
 | rlmdb | what | here |
 |---|---|---|
 | `328d805` | `RwTxn::prepare`, `PreparedTxn`, `Environment::rollback`; `write_meta_page` shared by commit and rollback; `WriterState::last_meta` removed; `adopt_txnid` adopts a differing txnid | ported: `Txn.Prepare` (`prepare0` and `writeMeta`, the state flag `txnPrepared`, C's `MDB_TXN_PREPARE`, in `txnBlocked`), `Env.Rollback` (`rollback.go`), `Env.writeMetaPage`, `writerState.lastMeta` removed (a write transaction reads the meta page `mti_txnid` names), `adoptNewestTxnID` takes a differing txnid; `lmdb` `TestPrepare*`, `TestRollback*` (both formats, with and without a lock file, another process's rollback), `tests/lockfile` `TestTwoPhaseWithC` and `TestPreparedProcessKilled` against C 0.9 and C 1.0 |
 | `49dc0d6` | `mdb_txn_prepare` and `mdb_env_rollback` in the C API | its behaviour on handles is the model of package `lmdb` (`Txn.Prepare`, `Env.Rollback`): after the prepare every operation, of the transaction and of its cursors (detached, not freed), fails with `MDB_BAD_TXN`, a second prepare with `MDB_TXN_PENDING`; an empty prepare's `Commit` returns nil |
+
+## Sync with rlmdb `c263389..bd52132`: tests, interop, CI
+
+Branch `t3/sync-rlmdb-two-phase-interop`, with the C oracles, `rpeer` and
+the interop harness at `bd52132`: the commits of the range that change
+tests, the interop harness, CI or documentation, oldest first. The
+engine's, MDB_PREVSNAPSHOT's, the incremental dump's, the opt-in
+features' and the lock file's commits of the range are in the sections of
+their own branches. A merge commit stands for the commits it merged (named
+in brackets where there is one).
+
+| rlmdb | what | here |
+|---|---|---|
+| `cbc01d4` | two-phase commit in the write differential against C 0.9 and C 1.0: `writeops` ops that end the top-level transaction and begin the next (`tc`, `tp`, `ta`, `rb:<delta>`); at every `tp` the file between the phases is the committed one with the meta pages from before | ported: `tests/engine/twophase_test.go` (`twoPhaseScript`, `checkBetween`, `goEndTop`, `driver.endTop`; `TestDifferential09TwoPhaseCommit` on OS-size pages, `TestDifferential10TwoPhaseCommit` at 256 B to 64 KiB pages, each plain, DUPSORT and with Go-side spills); `level` hands the top-level ops to `runRound`, which begins the next transaction. Beyond rlmdb's: the committed files are compared page by page (`pagecmp`) at every `tp` in 0.9 too, and after every `rb` both meta pages are C 1.0's byte for byte, so the page a rollback writes is checked against C, not only against `lmdb` `TestRollbackMetaPage`'s own expectation |
+| `78bd864` | interop: the peer commands `prepare` and `rollback`, the `two_phase_commit` scenario for every pair; `external_peer_knows_every_command` asks an external peer for the commands C implements and no others | ported to `tests/gopeer` (`cmdPrepare`, `cmdRollback`, `fillInTxn`, `--abort`; `impl.go`: `hasTwoPhase`, `prepareTxn`, `rollbackEnv`): `--impl port` implements both for both formats; `--impl cgo` (C 0.9) lists them as not implemented and exits 4 with a `NOT-IMPLEMENTED` line, as `cpeer`, so the scenario lets the other peer prepare or skips |
+| `efe64c0` | docs: LMDB 1.0's two-phase commit is implemented | not applicable (rlmdb's docs; here `lmdb/DEVIATIONS.md`, "Two-phase commit") |
+| `9ff9be3` | the two-phase C test programs after `rlmdb.h` lost LMDB 1.0's declarations | oracle build only: `cpeer.h` declares the two prototypes for `cpeer_capi`, which is not built here; `cpeer` and `cpeer10` build from the same sources as before (`scripts/build-c-oracles.sh`, `tests/cmd/build-c-oracles`) |
+| `0a1afd3` | `install-libs.sh`: long prefixes on macOS | not applicable (no C libraries here) |
+| `719bdf0` | `linux-test.sh`: the docker context's daemon, an unshared checkout, no core dumps | mirrored in `scripts/linux-test.sh`: `DOCKER_HOST` from the current docker context (Colima), Lima's and Colima's sockets as fallbacks, an error that says so when `/work` or `/rlmdb` arrive empty, `--ulimit core=0` |
+| `99a561d` | `windows.yml`: 900 s for a peer command | not applicable (rlmdb's CI); a slow Windows machine running the matrix with the Go peer may need `INTEROP_TIMEOUT_SECS` as there |
+| `c8b694b` (`e18b157`) | CI on pushes to main and on pull requests, not both | not applicable (no CI here) |
+| `87076f7` | `COMPATIBILITY.md`: Linux x86-64 runs in CI | not applicable (rlmdb's status) |
+| `b35bbe2` | a simpler README | not applicable |
+| `9d0c167` | test speed: `RLMDB_TEST_SCOPE=platform`, `$RLMDB_TEST_SCRATCH`, the dev profile at opt-level 1, the interop scenarios' item counts scaled below 4 KiB pages, `pagesize10.rs` at 16 KiB, CI jobs; `a30b9e5`, a C API callback that unwinds | not applicable: rlmdb's harness and CI (the matrix with the Go peer runs at rlmdb's default, the full scope); `a30b9e5` is rlmdb-capi's (no C API here) |
+| `1563243` (`bdde3a0`) | `incr10`: QEMU's all-or-nothing write in the freed-run test | not the engine's: rlmdb's interop test of incremental backups, which runs C 1.0 and rlmdb only (no external peer) |
+| `db48bd8` (`8ac4ff9`) | `AGENTS.md`: write in clear language | not applicable (rlmdb's `AGENTS.md`; this repository has its own) |
+| `b672bdf` | `b69e89b`: the random cursor differential takes row 59 one op later; `4355c6d`: the incremental dump test's writer stops on its own | `b69e89b`: not applicable (rlmdb's read-cursor differentials over `mtest` data, which this port does not have; see `555309b` in the previous sync); `4355c6d`: the incremental dump's |
+| `c78527b` | the documentation site, the crate documentation, pages on locking, byte order, features and split-freelist | not applicable (rlmdb's docs) |
+| `a39bd24` (`9ffe9ab`) | the tests find cargo's outputs in cargo 1.100's build directory | ported: `coracle.InteropBin` also looks in `target/release/build/rlmdb-interop/<hash>/out/bin` (`TestInteropBinInBothLayouts`) |
+| `3595728` (`b343326`) | CI: `docker/setup-qemu-action` v4 | not applicable |
+| `2459100` (`300f36d`) | a time limit on the tools the interop tests run | rlmdb's harness (`wait_with_output`, `command_output`); nothing in the peer changes |
+| `ea508ea` (`43125f6`) | rlmdb-tools: the binaries are named `rlmdb_stat`, `rlmdb_dump`, ... | no change: the tests here run C's tools from the interop build (`mdb_stat`, `mdb_dump`, ..., not renamed), never rlmdb's; `rtools` keeps its name |
+| `5553fce` | docs: operations pages, the new tool names | not applicable |
+| `bd52132` (`ecbc020`) | `AGENTS.md`: how to write code comments that are easy to read | not applicable (rlmdb's `AGENTS.md`) |
+
+Also on this branch, for rlmdb's `0b0e5f7` (the `prev_snapshot` scenario,
+whose engine side is MDB_PREVSNAPSHOT's): gopeer takes `--prevsnapshot`
+as the C peers do, a usage error with `--impl cgo` (LMDB 0.9, as `cpeer`)
+and `lmdb.PrevSnapshot` for `Env.Open` with `--impl port`, which `Open`
+refuses (`EINVAL`) until the port has the flag. The harness does not ask
+an external peer for it yet (`Peer::opens_prev_snapshot`), so the scenario
+runs with the Go peer only next to a peer that opens the previous
+snapshot. rlmdb's interop matrix with the Go peer at `bd52132`
+(`tests/gopeer/README.md`), on macOS arm64 and Linux arm64 (glibc):
+`external_peer` 5, `external_pairs` 175 and `external_pairs10` 245
+tests, all passing with `--impl port`; with `--impl cgo` too, the 1.0 ones
+skipped and `two_phase_commit` prepared by Rust or skipped.
 
 ## Windows: rlmdb's Windows commits (up to `3df6995`)
 

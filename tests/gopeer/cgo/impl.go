@@ -38,3 +38,19 @@ const delNullData = false
 // setPageSize sets the page size of a new LMDB 1.0 environment; never
 // called here (parseArgs refuses --pagesize without LMDB 1.0).
 func setPageSize(env *lmdb.Env, size int) error { return nil }
+
+// hasTwoPhase tells whether this implementation has LMDB 1.0's two-phase
+// commit (mdb_txn_prepare, mdb_env_rollback): LMDB 0.9 has not, so prepare
+// and rollback are not implemented here, as in cpeer.
+const hasTwoPhase = false
+
+// prepareTxn is mdb_txn_prepare; never called here (hasTwoPhase).
+func prepareTxn(txn *lmdb.Txn) error { return nil }
+
+// rollbackEnv is mdb_env_rollback; never called here (hasTwoPhase).
+func rollbackEnv(env *lmdb.Env, id uint64) error { return nil }
+
+// prevSnapshotFlag is the Env.Open flag of --prevsnapshot (LMDB 1.0's
+// MDB_PREVSNAPSHOT); 0: LMDB 0.9 has none, and --prevsnapshot is a usage
+// error, as for cpeer.
+const prevSnapshotFlag = 0

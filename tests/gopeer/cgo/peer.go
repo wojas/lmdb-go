@@ -14,7 +14,7 @@
 //	peer.go      cpeer.c           command line, exit codes, env open
 //	dataset.go   dataset.c         the deterministic data set
 //	data.go      cpeer_data.c      fill, verify, delete, drop, dump
-//	loops.go     cpeer_loops.c     hold-reader, hold-env, hold-writer, writer-loop, reader-loop
+//	loops.go     cpeer_loops.c     hold-reader, hold-env, hold-writer, prepare, rollback, writer-loop, reader-loop
 //	misc.go      cpeer_misc.c      create, stat, readers, reader-check, copy, nested-test, gen
 //	pagewalk.go  cpeer_pagewalk.c  check-freelist
 //	impl.go      -                 what differs between the implementations (hand-written per side)
@@ -154,6 +154,7 @@ type opts struct {
 
 	// environment options, valid for every command
 	nosubdir, notls, nosync, nometasync bool
+	prevsnapshot                        bool   // --prevsnapshot: MDB_PREVSNAPSHOT (LMDB 1.0's)
 	mapsize                             uint64 // 0: keep the environment's size
 	maxdbs, maxreaders                  uint32
 	format                              int    // --format: 0 (not given), 9 (0.9) or 10 (1.0)
@@ -166,6 +167,7 @@ type opts struct {
 	appendMode, reserve, compact, all, untilStdin bool
 	checkMode                                     bool // nested-test --check
 	del                                           bool // drop --delete
+	abortTxn                                      bool // prepare --abort
 	keys                                          uint32
 	maxCommits                                    uint64
 }
@@ -273,6 +275,9 @@ func openEnv(o *opts, extra uint) *lmdb.Env {
 	if o.nometasync {
 		flags |= lmdb.NoMetaSync
 	}
+	if o.prevsnapshot {
+		flags |= prevSnapshotFlag
+	}
 	env, err := lmdb.NewEnv()
 	check(err, "mdb_env_create")
 	switch o.format {
@@ -356,6 +361,9 @@ func init() {
 			"hold-reader <env> <seconds> [--until-stdin] [<db|-> <count> <seed> [data options]]", true},
 		{"hold-env", cmdHoldEnv, 2, 2, "hold-env <env> <seconds> [--until-stdin]", true},
 		{"hold-writer", cmdHoldWriter, 2, 2, "hold-writer <env> <seconds> [--until-stdin]", true},
+		{"prepare", cmdPrepare, 5, 5,
+			"prepare <env> <seconds> <db|-> <count> <seed> [data options] [--until-stdin] [--abort]", hasTwoPhase},
+		{"rollback", cmdRollback, 2, 2, "rollback <env> <txnid|last>", hasTwoPhase},
 		{"writer-loop", cmdWriterLoop, 4, 4,
 			"writer-loop <env> <db|-> <seconds> <seed> [--keys N] [--max-commits N]", true},
 		{"reader-loop", cmdReaderLoop, 3, 3, "reader-loop <env> <db|-> <seconds>", true},
@@ -396,7 +404,7 @@ func usage() {
 		b.WriteString("  " + c.usage + "\n")
 	}
 	b.WriteString("env options: --impl cgo|port --nosubdir --notls --nosync --nometasync --mapsize N" +
-		" --maxdbs N --maxreaders N --format 0.9|1.0 --pagesize N\n" +
+		" --maxdbs N --maxreaders N --format 0.9|1.0 --pagesize N --prevsnapshot\n" +
 		"data options: --dupsort --dupfixed --intkey --intdup --revkey --revdup" +
 		" --valsize N --big N --dups N --deleted-every N --per-txn N --append --reserve\n")
 	fmt.Fprint(os.Stderr, b.String())
@@ -449,6 +457,11 @@ func parseArgs(args []string) *opts {
 			if !supportsFormat10 {
 				die(exitUsage, "--pagesize: LMDB 0.9 has no mdb_env_set_pagesize")
 			}
+		case "--prevsnapshot":
+			o.prevsnapshot = true
+			if prevSnapshotFlag == 0 {
+				die(exitUsage, "--prevsnapshot: LMDB 0.9 has no MDB_PREVSNAPSHOT")
+			}
 		// data set options
 		case "--dupsort":
 			o.ds.dbflags |= lmdb.DupSort
@@ -493,6 +506,8 @@ func parseArgs(args []string) *opts {
 			o.checkMode = true
 		case "--delete":
 			o.del = true
+		case "--abort":
+			o.abortTxn = true
 		default:
 			die(exitUsage, "unknown option %s", a)
 		}

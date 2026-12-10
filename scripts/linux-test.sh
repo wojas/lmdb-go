@@ -66,12 +66,24 @@ case $memory in ""|0) memory= ;; esac
 tmpfs=${LINUX_TEST_TMPFS-${memory:-4g}}
 case $tmpfs in ""|0) tmpfs_mount= ;; *) tmpfs_mount="--tmpfs /tmp:exec,size=$tmpfs" ;; esac
 platform=${LINUX_TEST_PLATFORM:+--platform $LINUX_TEST_PLATFORM}
-# No Docker Desktop credential helper here: scratch config, Lima socket.
+# The docker commands run with a scratch config: a credential helper named
+# in the user's config (Docker Desktop's) may not be installed. That config
+# also names the current context (Colima's, Lima's), so the daemon's
+# address is taken from it first, unless DOCKER_HOST already says; Lima's
+# and Colima's sockets are the fallbacks (rlmdb 719bdf0).
+if [ -z "${DOCKER_HOST:-}" ]; then
+  host=$(docker context inspect --format '{{(index .Endpoints "docker").Host}}' 2>/dev/null || true)
+  case $host in
+    unix://*|tcp://*|ssh://*|npipe://*) export DOCKER_HOST=$host ;;
+  esac
+fi
 export DOCKER_CONFIG=${DOCKER_CONFIG:-/tmp/lmdb-go-dockercfg}
 mkdir -p "$DOCKER_CONFIG"
 [ -f "$DOCKER_CONFIG/config.json" ] || echo '{}' > "$DOCKER_CONFIG/config.json"
-if [ -z "${DOCKER_HOST:-}" ] && [ -S "$HOME/.lima/docker/sock/docker.sock" ]; then
-  export DOCKER_HOST="unix://$HOME/.lima/docker/sock/docker.sock"
+if [ -z "${DOCKER_HOST:-}" ]; then
+  for sock in "$HOME/.lima/docker/sock/docker.sock" "$HOME/.colima/default/docker.sock"; do
+    if [ -S "$sock" ]; then export DOCKER_HOST="unix://$sock"; break; fi
+  done
 fi
 if [ $# -eq 0 ]; then set -- go test ./...; fi
 cpus=${LINUX_TEST_CPUS-8}
@@ -191,9 +203,24 @@ if [ -n "${LINUX_TEST_PLATFORM:-}" ]; then
     *) no_robust=1 ;;
   esac
 fi
+# A checkout (or RLMDB_DIR) the Docker VM does not share, a directory
+# outside its mounts, arrives as an empty directory: say so instead of
+# failing obscurely (rlmdb 719bdf0).
+set -- sh -c 'if ! [ -e /work/go.mod ]; then
+    echo "linux-test.sh: the checkout is not visible in the container (/work is empty):" \
+      "the Docker VM does not share its directory; run from a directory the VM mounts" >&2
+    exit 2
+  fi
+  if [ -n "$0" ] && ! [ -e /rlmdb/Cargo.toml ]; then
+    echo "linux-test.sh: RLMDB_DIR is not visible in the container (/rlmdb is empty):" \
+      "the Docker VM does not share its directory" >&2
+    exit 2
+  fi
+  exec "$@"' "${RLMDB_DIR:-}" "$@"
 if [ -n "$memory" ]; then set -- sh -c "$memory_run" "$memory" "$@"; fi
 # shellcheck disable=SC2086
-exec docker run --rm -i $platform \
+# Tests crash children on purpose; no core files in the checkout.
+exec docker run --rm -i --ulimit core=0 $platform \
   ${memory:+--memory=$memory --memory-swap=$memory} \
   ${cpus:+--cpus=$cpus -e GOMAXPROCS=$cpus} \
   $tmpfs_mount \

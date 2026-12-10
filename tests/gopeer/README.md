@@ -40,15 +40,24 @@ whether a reader can see C's meta race (below).
 | `cgo/peer.go` | `cpeer.c` | command line, exit codes, env open |
 | `cgo/dataset.go` | `dataset.c` | the deterministic data set |
 | `cgo/data.go` | `cpeer_data.c` | `fill`, `verify`, `delete`, `drop`, `dump` |
-| `cgo/loops.go` | `cpeer_loops.c` | `hold-reader`, `hold-env`, `hold-writer`, `writer-loop`, `reader-loop` |
+| `cgo/loops.go` | `cpeer_loops.c` | `hold-reader`, `hold-env`, `hold-writer`, `prepare`, `rollback`, `writer-loop`, `reader-loop` |
 | `cgo/misc.go` | `cpeer_misc.c` | `create`, `stat`, `readers`, `reader-check`, `copy`, `nested-test`, `gen` |
 | `cgo/pagewalk.go` | `cpeer_pagewalk.c` | `check-freelist` (format from meta page 0, as rpeer) |
 
 ## What lmdb-go's API cannot express
 
 Every command of the protocol is implemented except `formats-loop`, which
-only rpeer has (exit 4, as for `cpeer`). Where lmdb-go's API differs from
-C's, gopeer does this:
+only rpeer has (exit 4, as for `cpeer`). LMDB 1.0's two-phase commit
+(`prepare`, `rollback`: `Txn.Prepare`, `Env.Rollback`) is the port's, for
+both formats; with `--impl cgo` (LMDB 0.9) both are listed as not
+implemented and exit 4 with a `NOT-IMPLEMENTED` line, as for `cpeer`, so
+rlmdb's `two_phase_commit` scenario lets the other peer prepare or skips.
+`--prevsnapshot` (LMDB 1.0's `MDB_PREVSNAPSHOT`) is a usage error with
+`--impl cgo`, as for `cpeer`; with `--impl port` it passes
+`lmdb.PrevSnapshot` to `Env.Open`, which refuses it (`EINVAL`) until the
+port has the flag. rlmdb's harness does not ask an external peer for it
+yet (`Peer::opens_prev_snapshot`). Where lmdb-go's API differs from C's,
+gopeer does this:
 
 * **`mdb_del(key, NULL)` on a DUPSORT DB** (`delete`, every other whole
   key). lmdb-go v1's `Txn.Del(dbi, key, nil)` passes an empty value
@@ -111,6 +120,20 @@ scripts/linux-test.sh test -p rlmdb-interop --test external_peer --test external
     --config 'env.INTEROP_PEER_ARGS="--impl cgo"' --config 'env.INTEROP_PEER_NAME="Go"'
 ```
 
+To leave the rlmdb checkout as it is, run the same image directly with the
+checkout mounted read-only, the build output in a volume and the gopeer
+from a directory of its own (both under a directory the Docker VM
+mounts), as rlmdb's `linux-test.sh` would (2 GB, `/tmp` a tmpfs):
+
+```sh
+docker run --rm -i --ulimit core=0 --memory=2g --memory-swap=2g --tmpfs /tmp:exec,size=1536m \
+    -v <rlmdb>:/work:ro -v <target volume>:/work/target \
+    -v lmdb-rs-cargo-registry:/usr/local/cargo/registry -v <gopeer dir>:/gopeer:ro \
+    -w /work -e INTEROP_PEER=/gopeer/gopeer-linux -e INTEROP_PEER_ARGS='--impl port' \
+    -e INTEROP_PEER_NAME=Go rust:1-bookworm \
+    cargo test --locked -p rlmdb-interop --test external_peer --test external_pairs --test external_pairs10
+```
+
 gopeer builds and runs on musl too:
 `LINUX_TEST_IMAGE=golang:1.25-alpine scripts/linux-test.sh sh -c 'apk add -q
 build-base && cd tests && go build -o /tmp/gopeer ./gopeer >&2 && cat
@@ -136,28 +159,36 @@ docker run --rm -i --tmpfs /tmp:exec,size=4g -v <rlmdb>:/work \
 
 ### Results with `--impl port` (the Go implementation)
 
-Every Go test of rlmdb's interop matrix passes: `external_pairs` (165
-tests: every scenario with Go and C 0.9, Go and Rust both ways, and Go on
-both sides, on LMDB 0.9 environments), `external_pairs10` (231: Go with
-C 1.0, Rust and C on Rust both ways, and Go on both sides, on LMDB 1.0
-environments) and `external_peer` (5, among them `four_writers` and
-`four_writers10`: writer and reader loops of C, Rust, C on Rust and Go
-at once). That covers
+Every Go test of rlmdb's interop matrix passes: `external_pairs` (175
+tests at rlmdb `bd52132`, 165 before its `two_phase_commit` and
+`prev_snapshot` scenarios: every scenario with Go and C 0.9, Go and Rust
+both ways, and Go on both sides, on LMDB 0.9 environments),
+`external_pairs10` (245, before 231: Go with C 1.0, Rust and C on Rust
+both ways, and Go on both sides, on LMDB 1.0 environments) and
+`external_peer` (5, among them `four_writers` and `four_writers10`:
+writer and reader loops of C, Rust, C on Rust and Go at once). That covers
 writers of all implementations excluding each other, readers seeing each
 other in the reader table, MVCC, killed writers (robust mutex recovery on
-Linux, abandoned mutexes on Windows), copies, and C's page audit and
-page-by-page comparison of what Go wrote. `delete` needs no workaround.
+Linux, abandoned mutexes on Windows), two-phase commit across processes
+(Go preparing while the others read, aborting, dying between the phases,
+rolling back; C 1.0 and Rust preparing and rolling back for Go to read),
+copies, and C's page audit and page-by-page comparison of what Go wrote.
+`delete` needs no workaround. `prev_snapshot` runs where the other peer
+opens the previous snapshot (C 1.0, Rust, C on Rust); with Go on both
+sides, or Go and C 0.9, it is skipped.
 
 | | `external_pairs` | `external_pairs10` | `external_peer` |
 |---|---:|---:|---:|
-| macOS 15 (arm64) | 165 / 165 | 231 / 231 | 5 / 5 |
-| Linux arm64, glibc (Debian bookworm) | 165 / 165 | 231 / 231 | 5 / 5 |
+| macOS (arm64), rlmdb `bd52132` | 175 / 175 | 245 / 245 | 5 / 5 |
+| Linux arm64, glibc (Debian bookworm), rlmdb `bd52132` | 175 / 175 | 245 / 245 | 5 / 5 |
 | Linux arm64, musl (Alpine) | 165 / 165 | 231 / 231 | 5 / 5 |
 | Linux x86-64, glibc (Debian bookworm, under Rosetta) | 165 / 165 | 231 / 231 | 5 / 5 |
 | Windows 10 (x86-64, MinGW-w64) | 165 / 165 | 231 / 231 | 5 / 5 |
 
-The macOS and Linux arm64 rows are from 2026-11-02, with rlmdb's main at
-`0f902b4`; the x86-64 row is from the final validation (2026-11-01), with
+The `bd52132` rows are from 2026-12-10 (macOS) and 2026-12-11 (Linux,
+the matrix in a 2 GB `rust:1-bookworm` container). The musl row is from
+2026-11-02, with rlmdb's main at `0f902b4`; the x86-64 row is from the
+final validation (2026-11-01), with
 rlmdb's main after its restructuring (with `Peer::External` on top; the
 scenarios include 1- to 3-byte `MDB_DUPFIXED` data sets; the Go peer's data
 set and page audit follow them). The x86-64 row ran in an x86-64 container under
@@ -186,10 +217,16 @@ above, so the harness reports it as `SKIPPED partly`.
 
 | | `external_pairs` | `external_peer` |
 |---|---:|---:|
-| macOS 15 (arm64) | 165 / 165 | 5 / 5 |
-| Linux arm64, glibc (Debian bookworm) | 165 / 165 | 5 / 5 |
+| macOS (arm64), rlmdb `bd52132` | 175 / 175 | 5 / 5 |
+| Linux arm64, glibc (Debian bookworm), rlmdb `bd52132` | 175 / 175 | 5 / 5 |
 | Linux arm64, musl (Alpine) | 165 / 165 | 5 / 5 |
 | Windows 10 (x86-64, MinGW-w64) | 162 / 165 | 5 / 5 |
+
+The `bd52132` rows are from 2026-12-10 (macOS) and 2026-12-11 (Linux);
+there `two_phase_commit` is prepared and rolled back by Rust in the pairs
+with Rust and skipped in the others (no peer has two-phase commit), and
+`prev_snapshot` runs only with Rust as the other peer. The other rows are
+from before those scenarios.
 
 On Windows (2026-11-03, rlmdb's main at `7c60f17`)
 `stale_reader_cleared_by_reader` fails in the three pairs in which the
