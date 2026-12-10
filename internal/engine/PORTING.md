@@ -834,8 +834,10 @@ refused (`EINVAL`) on this branch and accepts since the merge into
 `t3/rlmdb-bd52132-sync`. The harness does not ask an external peer for
 it yet (`Peer::opens_prev_snapshot`), so the scenario runs with the Go
 peer only next to a peer that opens the previous snapshot: after the
-merge, `external_pairs` 5 and `external_pairs10` 7 `prev_snapshot` tests
-pass so (macOS arm64). The scenario's steps run by hand with gopeer
+merge, of the `prev_snapshot` tests (macOS arm64) the 2 of
+`external_pairs` and the 6 of `external_pairs10` that pair Go with Rust,
+C on Rust or C 1.0 pass, and the 4 that pair Go with Go or C 0.9 skip.
+The scenario's steps run by hand with gopeer
 opening with `--prevsnapshot` (as the reader, the writer with the flag
 and the holder, next to Go, Rust, C 0.9 and C 1.0 on their formats, and
 next to Rust and C 1.0 opening with it) pass as well. rlmdb's interop matrix with the Go peer at `bd52132`
