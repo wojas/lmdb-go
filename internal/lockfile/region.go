@@ -23,17 +23,18 @@ import (
 	"github.com/PowerDNS/lmdb-go/internal/format"
 )
 
-// ErrNoSharedLocks is returned by Open in a Linux or BSD build without cgo:
-// the shared writer and reader-table locks are pthread mutexes (Linux,
-// FreeBSD) or semaphores (OpenBSD, NetBSD, DragonFly) there, reached
-// through cgo. Without cgo only environments without a lock file
-// (MDB_NOLOCK) can be used. (macOS and Windows builds have the locks with
-// and without cgo.)
-var ErrNoSharedLocks = errors.New("lockfile: lock files on Linux and the BSDs need a cgo build (CGO_ENABLED=1)")
+// ErrNoSharedLocks is returned by Open in a build without cgo for Linux,
+// Android, the BSDs, illumos or Solaris: the shared writer and reader-table
+// locks are pthread mutexes (Linux, Android, FreeBSD, illumos, Solaris) or
+// semaphores (OpenBSD, NetBSD, DragonFly) there, reached through cgo.
+// Without cgo only environments without a lock file (MDB_NOLOCK) can be
+// used. (macOS, iOS and Windows builds have the locks with and without
+// cgo.)
+var ErrNoSharedLocks = errors.New("lockfile: lock files on this system need a cgo build (CGO_ENABLED=1)")
 
 // SharedLocksAvailable reports whether this build can take the shared
-// locks, i.e. whether Open can succeed: true on macOS and Windows, and on
-// Linux and the BSDs in a cgo build.
+// locks, i.e. whether Open can succeed: true on macOS, iOS and Windows, and
+// on the other systems in a cgo build.
 func SharedLocksAvailable() bool { return sharedLocksAvailable }
 
 // Region is an open lock file: its mapping, the two shared locks and this

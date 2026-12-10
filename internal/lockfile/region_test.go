@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 func needLocks(t *testing.T) {
 	t.Helper()
 	if !sharedLocksAvailable {
-		t.Skip("shared locks need cgo on Linux and the BSDs")
+		t.Skip("shared locks need cgo on this system")
 	}
 }
 

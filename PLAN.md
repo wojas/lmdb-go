@@ -14,7 +14,7 @@ The initial port maps rlmdb's modules onto Go packages roughly like this
 | Go package | rlmdb source | contents |
 |---|---|---|
 | `internal/format` | `rlmdb/src/format/*` (minus lock file), `consts.rs`, `flags.rs`, `cmp.rs`, `idl.rs` | page, node, meta, DB record layouts for 0.9 and 1.0 (`Layout`), constants, comparators, ID lists |
-| `internal/lockfile` | `format/lockfile.rs`, `os/shared_lock.rs`, `core/reader.rs`, the lock-file parts of `os/unix.rs` (`LockMap`, `fcntl` record locks) | lock-file layouts (both versions, per platform), the lock-file map, open / first-opener protocol, record locks, reader table, writer and reader mutexes shared with C (Linux and FreeBSD: the cgo pair `shared_cgo.go` / `shared_nocgo.go`; macOS: `sem.go`, through cgo or, without cgo, libSystem stubs; OpenBSD, NetBSD, DragonFly: `sem.go` and `sysv.go` through cgo) |
+| `internal/lockfile` | `format/lockfile.rs`, `os/shared_lock.rs`, `core/reader.rs`, the lock-file parts of `os/unix.rs` (`LockMap`, `fcntl` record locks) | lock-file layouts (both versions, per platform), the lock-file map, open / first-opener protocol, record locks, reader table, writer and reader mutexes shared with C (Linux, Android, FreeBSD, illumos, Solaris: the cgo pair `shared_cgo.go` / `shared_nocgo.go`; macOS and iOS: `sem.go`, through cgo or, without cgo, libSystem stubs; OpenBSD, NetBSD, DragonFly: `sem.go` and `sysv.go` through cgo) |
 | `internal/sys` | `os/unix.rs`, `os/mod.rs` | mmap, file I/O, fsync, the data map (`DataMap`), page-size and platform queries (the record locks are the lock file's, in `internal/lockfile`) |
 | `internal/engine` | `rlmdb/src/core/*` minus `reader.rs` | env, read and write txns, cursors, put/del, split, rebalance, spill, free list, commit, nested txns, copy, audit |
 | `lmdb` | lmdb-go's `lmdb` (API), rlmdb-capi's behaviour | the public API on top of `engine` |
@@ -279,6 +279,60 @@ and the base system's `cc`, running `go test ./...` and the `tests`
 module against the C oracles built there (`tests/cmd/build-c-oracles`),
 as on FreeBSD and OpenBSD, with `-lrt` on NetBSD coming from
 `sem_cgo.go`.
+
+## Android, illumos, Solaris, iOS
+
+Ported from rlmdb's support for them (`47cc32a`, `5f60625`, `8d89e84`;
+the rows are in `internal/engine/PORTING.md`), following C LMDB's
+choices there. Go builds a related system's files for each of them:
+`GOOS=android` builds the linux files, `GOOS=illumos` the solaris files
+and `GOOS=ios` the darwin files.
+
+* Android: Linux's process-shared pthread mutexes in the lock file, but
+  not robust: bionic has none, and C turns `MDB_USE_ROBUST` off there, so
+  a writer that dies holding the writer mutex leaves it locked, as on
+  macOS (`shared_cgo.go`, `#ifdef __ANDROID__`). `fsync` for
+  `MDB_FDATASYNC` (`internal/sys/sync_android.go`). bionic's mutex is 40
+  bytes and 4-byte aligned, which cgo reports: version 2 puts the reader
+  mutex at 20, and `mti_format` is `0x2c1e8002`.
+* illumos and Solaris: Linux's robust process-shared mutexes (24 bytes)
+  through cgo (`shared_cgo.go`), `NoLock` only without cgo. `pthread_t`
+  is an `unsigned int`, so `mr_tid` is 4 bytes at offset 12
+  (`layout_solaris.go`), and version 2's `mti_format` is `0x2ad72002`.
+  `fdatasync`, `O_DSYNC` (`internal/sys/sync_solaris.go`).
+* iOS: macOS's named semaphores and `F_FULLFSYNC`, with and without cgo.
+  The meta page written through the `O_DSYNC` descriptor is synced as on
+  macOS (`sys.DSyncNeedsFdatasync`; the engine tested `runtime.GOOS ==
+  "darwin"`, which iOS is not). Go has no tvOS, watchOS or visionOS port.
+  The SysV code that macOS builds for its tests is built for iOS too
+  (the SDK has `semget`); no iOS lock file uses it.
+
+Status: compile-checked only (owner), nothing has run on these systems.
+The layouts are computed from C's declarations, as rlmdb's (rlmdb
+checks them with `layout_dump` in Termux and OmniOS), and on every host
+(`TestLayoutsPerPlatform`).
+
+* `android/arm64`: `go build`, `go vet` and `go test -c` of the root
+  module without cgo; `android/amd64` links only with cgo (its libraries
+  compile). No cgo build yet, so `shared_cgo.go` has not been compiled
+  against bionic: there is no Android NDK or zig here. (Its C code with
+  `__ANDROID__` defined compiles and links against macOS's C library,
+  which has no robust mutexes either.)
+* `illumos/amd64`, `solaris/amd64`: `go vet` and `go test -c` of the
+  root module and of `tests/lockfile` and `tests/engine` without cgo. No
+  illumos or Solaris C toolchain here, so `shared_cgo.go` has not been
+  compiled for them.
+* `ios/arm64` and `ios/amd64` (the simulator): `go vet`, `go build` and
+  `go test -c` of both modules with cgo, `CC` being Xcode's clang with the
+  iPhoneOS or iPhoneSimulator SDK (as Go's `misc/ios/clangwrap.sh`);
+  without cgo the libraries compile (Go links iOS executables with the
+  external linker only).
+
+To run them: Android in a Termux container (rlmdb's
+`scripts/termux-test.sh`: Termux's Go and clang on the host's Linux
+kernel, bionic, the C oracles built with `-DANDROID` as Android builds C
+0.9), illumos in an OmniOS VM with GCC (as rlmdb), both with the `tests`
+module against C built there; iOS only on a device or a simulator.
 
 ## Deferred decisions (owner, revisit before a release)
 

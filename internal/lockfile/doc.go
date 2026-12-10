@@ -31,13 +31,14 @@
 //   - Slots are claimed under the reader-table lock in mdb_txn_renew0's
 //     publication order (reset, publish in mti_numreaders, claim with the
 //     pid); a process reuses its slots without the lock.
-//   - The writer lock is held for a whole write transaction. On Linux and
-//     FreeBSD both locks are process-shared robust pthread mutexes inside
-//     the lock file, and the owner dying while holding one is repaired as
-//     mdb_mutex_failed does; on macOS they are POSIX named semaphores (not
-//     robust, as in C), whose names are stored in the file (version 1) or
-//     derived from a hash stored there (version 2), and read, never
-//     recomputed. OpenBSD, NetBSD and DragonFly use named semaphores for
+//   - The writer lock is held for a whole write transaction. On Linux,
+//     FreeBSD, illumos and Solaris both locks are process-shared robust
+//     pthread mutexes inside the lock file, and the owner dying while
+//     holding one is repaired as mdb_mutex_failed does (Android has the
+//     same mutexes, not robust, as C there); on macOS and iOS they are
+//     POSIX named semaphores (not robust, as in C), whose names are stored
+//     in the file (version 1) or derived from a hash stored there (version
+//     2), and read, never recomputed. OpenBSD, NetBSD and DragonFly use named semaphores for
 //     version 1 as macOS does, and for version 2 a SysV semaphore set whose
 //     id is stored in the file (C 1.0's MDB_USE_SYSV_SEM), with flags in
 //     the file that tell the next holder about a dead one. On Windows they
@@ -45,13 +46,14 @@
 //     are; a mutex whose owner died is abandoned and repaired as on Linux.
 //
 // On Unix the two locks are libc objects; everything else here (the
-// mapping, the record locks, the table) is Go. On Linux and FreeBSD they
-// are taken through cgo, in one file pair (shared_cgo.go, shared_nocgo.go);
-// built without cgo, the package compiles but Open returns
-// ErrNoSharedLocks. The size of pthread_mutex_t, which decides those
-// layouts, also comes from cgo, so glibc and musl builds each get their
-// libc's layout: interoperation is with C processes of the same libc (on
-// aarch64, glibc and musl lock files differ). On macOS (sem.go) the
+// mapping, the record locks, the table) is Go. On Linux, Android, FreeBSD,
+// illumos and Solaris they are taken through cgo, in one file pair
+// (shared_cgo.go, shared_nocgo.go); built without cgo, the package
+// compiles but Open returns ErrNoSharedLocks. The size of pthread_mutex_t,
+// which decides those layouts, also comes from cgo, so glibc and musl
+// builds each get their libc's layout: interoperation is with C processes
+// of the same libc (on aarch64, glibc and musl lock files differ). On
+// macOS and iOS (sem.go) the
 // semaphore calls go through cgo in a cgo build (sem_cgo.go, the default)
 // and through libSystem directly, with assembly trampolines, in a build
 // without cgo (sem_libsystem_darwin.go), so macOS builds have shared locks

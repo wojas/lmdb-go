@@ -10,20 +10,20 @@
 // On Linux, FreeBSD 11+, illumos and Solaris (MDB_USE_POSIX_MUTEX with
 // MDB_USE_ROBUST; C selects it by default on illumos and Solaris, rlmdb
 // since 5f60625) the locks are process-shared robust pthread_mutex_ts
-// inside the lock file.
-// Android (GOOS=android builds the linux files too) has the same mutexes
-// but not robust ones: its C library, bionic, has none, and C turns
-// MDB_USE_ROBUST off there (mdb.c 0.9.37 line 297 tests ANDROID, which
-// Android's build systems define; 1.0 line 365 tests __ANDROID__), so a
-// writer that dies holding the mutex leaves it locked, as a macOS
-// semaphore does (rlmdb 47cc32a).
+// inside the lock file. Android (GOOS=android builds the linux files too)
+// has the same mutexes but not robust ones: its C library, bionic, has
+// none, and C turns MDB_USE_ROBUST off there (mdb.c 0.9.37 line 297 tests
+// ANDROID, which Android's build systems define; 1.0 line 365 tests
+// __ANDROID__), so a writer that dies holding the mutex leaves it locked,
+// as a macOS semaphore does (rlmdb 47cc32a).
+//
 // Going through libc keeps interoperation exact with C processes of the
-// same libc (glibc, musl, FreeBSD's libthr, illumos's and Solaris's libc): the mutex protocol, the
-// robust-list handling that lets the kernel mark a dead owner's mutex, and
-// sizeof(pthread_mutex_t), which moves the reader table, are libc's. On
-// FreeBSD the pthread_mutex_t in the file is a pointer-sized word, and
-// libthr keeps the process-shared mutex in a kernel object keyed by its
-// address.
+// same libc (glibc, musl, bionic, FreeBSD's libthr, the C library of
+// illumos or Solaris): the mutex protocol, the robust-list handling that
+// lets the kernel mark a dead owner's mutex, and sizeof(pthread_mutex_t),
+// which moves the reader table, are libc's. On FreeBSD the pthread_mutex_t
+// in the file is a pointer-sized word, and libthr keeps the process-shared
+// mutex in a kernel object keyed by its address.
 //
 // A robust mutex belongs to the thread that locked it: the caller keeps the
 // goroutine on one OS thread (runtime.LockOSThread) from lock to unlock.

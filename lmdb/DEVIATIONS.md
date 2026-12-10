@@ -8,7 +8,7 @@ which follows LMDB (Howard Chu, Symas Corporation) function by function
 and writes the same bytes as C LMDB 0.9 and 1.0. Behaviour is that of
 lmdb-go v1 on C LMDB except as listed here. What the engine does
 differently from C is in `internal/engine/PORTING.md` and in rlmdb's
-`KNOWN_C_BUGS.md` and `rlmdb-capi/README.md` ("Differences from C LMDB
+`KNOWN_C_BUGS.md` and `rlmdb-capi/DETAILS.md` ("Differences from C LMDB
 0.9.37"), whose decisions the port keeps.
 
 ## lmdb-go v1 bugs not kept
@@ -46,7 +46,7 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   in `Update`, `UpdateLocked` and `RunTxn`: the operation's return value
   then decides between the commit and the abort. `Rollback` takes the
   `uintptr` of `Txn.ID`. Where this differs from C 1.0 (rlmdb's
-  `KNOWN_C_BUGS.md` rows 61 to 64, `rlmdb-capi/README.md`):
+  `KNOWN_C_BUGS.md` rows 61 to 64, `rlmdb-capi/DETAILS.md`):
   * a transaction with nothing to write ends at `Prepare` as an empty
     commit; `Commit` then returns nil (C's frees memory twice, row 61),
     `ID` 0;
@@ -81,12 +81,12 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   format, where v2's 1.0 engine opens the previous snapshot.
 * **Builds without cgo.** lmdb-go v1 did not build without cgo. Here only
   the writer and reader-table locks shared with other processes are libc
-  objects (`internal/lockfile`). On Linux and the BSDs they are reached
-  through cgo: built without cgo (`CGO_ENABLED=0`, Go's default when
+  objects (`internal/lockfile`). On Linux, Android, the BSDs, illumos and
+  Solaris they are reached through cgo: built without cgo (`CGO_ENABLED=0`, Go's default when
   cross-compiling or without a C compiler), `Env.Open` without `NoLock`
   returns `ErrNoSharedLocking` before touching the file system; `NoLock`
   environments work, and so do the commands in `cmd/` only in a cgo build.
-  On macOS a build without cgo calls the semaphores in
+  On macOS (and iOS) a build without cgo calls the semaphores in
   libSystem directly and works fully. Windows builds need no cgo at all
   (see Windows). `SharedLockingAvailable` says which kind of build is
   running.
@@ -241,13 +241,16 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   that). The lock file's writer mutex pins the goroutine itself while it
   holds the lock. A write transaction committed on another thread (a
   program error) is committed, but `Commit` returns an error wrapping
-  `ErrTxnWrongThread` and the mutex's error (Linux and FreeBSD: `EPERM`;
-  Windows: `ERROR_NOT_OWNER`), so `errors.Is` finds either and
-  `IsErrnoSys(err, syscall.EPERM)` holds; it is not an `*OpError`. The
+  `ErrTxnWrongThread` and the mutex's error (Linux, FreeBSD, illumos and
+  Solaris: `EPERM`; Windows: `ERROR_NOT_OWNER`), so `errors.Is` finds
+  either and `IsErrnoSys(err, syscall.EPERM)` holds; it is not an
+  `*OpError`. The
   mutex stays with the thread that took it, until that thread exits, and
   the next writer recovers it as from a dead writer. C ignores the error
   (v1's `Commit` returned nil); `Abort` reports nothing, as C. Semaphores
-  (macOS, the other BSDs) belong to no thread: no error there.
+  (macOS, iOS, the other BSDs) belong to no thread: no error there, and
+  neither on Android, whose mutex is not robust and which any thread
+  unlocks, as in C.
 * **`ReaderList`.** `fn` gets one line per call, as C's message function.
   `fn == nil` is `EINVAL` (v1: an `OpError` holding errno -1). Before
   `Open` and with `NoLock` the text is `(no reader locks)` (C's output
@@ -378,6 +381,16 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   `scripts/bsd-cc-check.sh`). FreeBSD 15.1 and OpenBSD 7.9 on arm64 are
   tested, against C LMDB 0.9 and 1.0 built there; NetBSD, DragonFly and
   amd64 have not run.
+* **Android, illumos, Solaris, iOS** (64-bit) follow rlmdb's support for
+  them and C LMDB's choices there. Android: Linux's process-shared
+  mutexes in the lock file, not robust (bionic has none; C turns
+  `MDB_USE_ROBUST` off there), so a writer that dies holding the writer
+  mutex leaves it locked, as on macOS; `MDB_FDATASYNC` is `fsync`.
+  illumos and Solaris: Linux's robust mutexes (24 bytes), and a 4-byte
+  `mr_tid` (`pthread_t` is an `unsigned int`). iOS: macOS's semaphores
+  and syncs. As on Linux, Android, illumos and Solaris take the locks
+  through cgo and have `NoLock` only without it. They are compile-checked
+  only (`PLAN.md`), not run.
 * **64-bit only.** lmdb-go v1 built and ran on 32-bit platforms with C
   LMDB, whose 32-bit data files are a format of their own (the file
   depends on `sizeof(size_t)`), not shared with 64-bit processes. This
