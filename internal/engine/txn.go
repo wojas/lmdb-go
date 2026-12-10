@@ -231,6 +231,12 @@ func (t *Txn) takeSnapshot() error {
 		// the first commit's, written but not yet published, or failed, and
 		// writers build on mti_txnid (rlmdb KNOWN_C_BUGS.md row 45).
 		txnid = e.lock.PublishCurrentTxnID(t.slot)
+		if e.gate.closed.Load() {
+			// An incremental load is rewriting the file (loadGate).
+			e.lock.ResetSlot(t.slot)
+			e.gate.wait()
+			continue
+		}
 		if meta, err = e.snapshotMeta(m, int(txnid&1)); err != nil {
 			if torn+1 < maxTornCopies && e.lock.TxnID() != txnid {
 				// Torn by a commit meanwhile (maxTornCopies): again.
@@ -283,6 +289,12 @@ func (e *Env) noLockSnapshot(m *sys.DataMap, slot int) (format.Meta, error) {
 	torn := 0
 	for {
 		txnid := e.lock.PublishCurrentTxnID(slot)
+		if e.gate.closed.Load() {
+			// An incremental load is rewriting the file (loadGate).
+			e.lock.ResetSlot(slot)
+			e.gate.wait()
+			continue
+		}
 		meta, err := e.snapshotMeta(m, int(txnid&1))
 		if err != nil {
 			if torn+1 < maxTornCopies && e.lock.TxnID() != txnid {

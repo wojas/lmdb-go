@@ -41,6 +41,9 @@ type MemLock struct {
 	txnid      atomic.Uint64
 	numReaders atomic.Uint32
 	pid        int32
+	// gate holds the read transactions of every handle sharing the region
+	// back during an incremental load (incr.go).
+	gate loadGate
 }
 
 // NewMemLock is a fresh in-memory region with maxReaders slots (0: as

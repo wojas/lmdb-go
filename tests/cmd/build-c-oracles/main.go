@@ -7,7 +7,8 @@
 // It builds, against C LMDB 0.9 (tests/lmdb-c/0.9, LMDB 0.9.37) and C LMDB
 // 1.0 (tests/lmdb-c/1.0, LMDB 1.0.3; names ending in 10):
 // the interop peer cpeer, the C tools mdb_stat, mdb_dump, mdb_load and
-// mdb_copy, layout_dump, the write-differential script runner writeops,
+// mdb_copy (and for 1.0 mdb_drop), layout_dump, the write-differential
+// script runner writeops,
 // and writeops10_ndebug (writeops against a 1.0 library built with
 // -DNDEBUG, rlmdb KNOWN_C_BUGS.md row 37). The output directory then serves
 // as LMDB_ORACLE_BIN (tests/lockfile) and RLMDB_BIN (tests/engine).
@@ -42,6 +43,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -107,6 +109,10 @@ var peerSources = []string{"cpeer.c", "cpeer_data.c", "cpeer_loops.c", "cpeer_mi
 // The upstream tools built for both releases.
 var tools = []string{"mdb_stat", "mdb_dump", "mdb_load", "mdb_copy"}
 
+// tools10 are the upstream tools only LMDB 1.0 has, or that only its tests
+// use (mdb_drop10: the incremental-backup tests of tests/engine).
+var tools10 = []string{"mdb_drop"}
+
 // release is one C release: its source directory, the library's sources,
 // the suffix of its program names and its extra link arguments.
 type release struct {
@@ -115,6 +121,7 @@ type release struct {
 	lib    []string
 	suffix string
 	libs   []string
+	tools  []string
 }
 
 func (b *builder) run() error {
@@ -138,8 +145,8 @@ func (b *builder) run() error {
 		dl = []string{"-ldl"}
 	}
 	rels := []release{
-		{tag: "09", dir: l09, lib: []string{"mdb.c", "midl.c"}},
-		{tag: "10", dir: l10, lib: []string{"mdb.c", "midl.c", "module.c"}, suffix: "10", libs: dl},
+		{tag: "09", dir: l09, lib: []string{"mdb.c", "midl.c"}, tools: tools},
+		{tag: "10", dir: l10, lib: []string{"mdb.c", "midl.c", "module.c"}, suffix: "10", libs: dl, tools: append(slices.Clip(tools), tools10...)},
 	}
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, max(2, runtime.NumCPU()))
@@ -149,7 +156,7 @@ func (b *builder) run() error {
 		if len(lib) != len(r.lib) {
 			break
 		}
-		for _, t := range tools {
+		for _, t := range r.tools {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()

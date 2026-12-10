@@ -91,6 +91,16 @@ func DupFile(fd uintptr) (*os.File, error) {
 	return os.NewFile(uintptr(h), "copy"), nil
 }
 
+// ErrBadHandle is the error of a read or write on a handle that cannot be
+// one (InvalidHandle): ERROR_INVALID_HANDLE, ReadFile's and WriteFile's.
+const ErrBadHandle = syscall.Errno(windows.ERROR_INVALID_HANDLE)
+
+// InvalidHandle reports whether h cannot be a file handle: NULL or
+// INVALID_HANDLE_VALUE (rlmdb-capi's borrow_handle). The latter is also
+// the pseudo-handle of the current process, which DuplicateHandle would
+// turn into a process handle.
+func InvalidHandle(h uintptr) bool { return h == 0 || h == ^uintptr(0) }
+
 // IsMissing reports whether err, from opening path, says the file does not
 // exist, as Unix's ENOENT does: ERROR_FILE_NOT_FOUND, or
 // ERROR_PATH_NOT_FOUND for a directory that does not exist. Windows says

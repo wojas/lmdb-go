@@ -96,6 +96,10 @@ type Env struct {
 	// mem is lock without a lock file: the in-memory region, under NoLock
 	// shared by every handle of the data file in the process (registry.go).
 	mem *MemLock
+	// gate holds read transactions back while an incremental load
+	// rewrites the data file (incr.go): this handle's, or with mem the one
+	// every handle of the file in this process shares.
+	gate *loadGate
 	// slots are the idle reader slots this process keeps for its next
 	// read transactions (slotpool.go).
 	slots slotPool
@@ -293,6 +297,10 @@ func Open(path string, opts Options) (env *Env, err error) {
 			e.mem = NewMemLock(0)
 		}
 		e.lock = e.mem
+		e.gate = &e.mem.gate
+	} else {
+		// One handle per lock file in the process (registry.go).
+		e.gate = new(loadGate)
 	}
 
 	// mdb_env_open2

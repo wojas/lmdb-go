@@ -56,8 +56,13 @@
 # futexes (a mutex whose owner died is never marked EOWNERDEAD, in C too):
 # for the platforms it emulates (all but linux/amd64, which Rosetta runs)
 # the script sets LMDB_TEST_NO_ROBUST_MUTEX=1, and the tests of owner-death
-# recovery skip (rlmdb's INTEROP_NO_ROBUST_MUTEX). Set it by hand for a
-# linux/amd64 run through qemu-x86_64 (no Rosetta).
+# recovery skip (rlmdb's INTEROP_NO_ROBUST_MUTEX). QEMU's write(2) also
+# checks the whole buffer before writing, so one that runs past a mapping
+# fails with EFAULT having written nothing, where Linux writes up to the
+# fault: for the same platforms the script sets
+# LMDB_TEST_NO_PARTIAL_WRITE=1, which the test of C's incremental dump of
+# a freed overflow run reads (rlmdb's INTEROP_NO_PARTIAL_WRITE). Set both
+# by hand for a linux/amd64 run through qemu-x86_64 (no Rosetta).
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 image=${LINUX_TEST_IMAGE:-golang:1.25-bookworm}
@@ -196,11 +201,12 @@ if git_common=$(cd "$repo" && git rev-parse --git-common-dir 2>/dev/null); then
   case $git_common/ in "$repo"/*) ;; *) git_mount=$git_common ;; esac
 fi
 no_robust=${LMDB_TEST_NO_ROBUST_MUTEX:-}
+no_partial=${LMDB_TEST_NO_PARTIAL_WRITE:-}
 if [ -n "${LINUX_TEST_PLATFORM:-}" ]; then
   binfmt_ensure "$LINUX_TEST_PLATFORM"
   case ${LINUX_TEST_PLATFORM#*/} in
     amd64 | arm64) ;;
-    *) no_robust=1 ;;
+    *) no_robust=1 no_partial=1 ;;
   esac
 fi
 # A checkout (or RLMDB_DIR) the Docker VM does not share, a directory
@@ -232,5 +238,6 @@ exec docker run --rm -i --ulimit core=0 $platform \
   -v lmdb-go-modcache:/go/pkg/mod \
   -e GOFLAGS="${GOFLAGS:-}" \
   ${no_robust:+-e LMDB_TEST_NO_ROBUST_MUTEX=1} \
+  ${no_partial:+-e LMDB_TEST_NO_PARTIAL_WRITE=1} \
   -w /work \
   "$image" "$@"
