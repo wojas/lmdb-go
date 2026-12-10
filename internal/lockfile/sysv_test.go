@@ -165,10 +165,38 @@ func fileWithSet(t *testing.T, l *Layout, nsems int) (*os.File, *lockMap, int32)
 	return nil, nil, 0
 }
 
+// nameSet leaves in the lock file what a process that died with the
+// environment open leaves: a version 2 table of layout l naming set semid,
+// with both flags still set.
+func nameSet(m *lockMap, l *Layout, semid int32) {
+	m.storeUint32(MagicOffset, Magic)
+	m.storeUint32(FormatOffset, l.LockFormat)
+	m.storeInt32(l.RLock, semid)
+	m.storeInt32(l.RLock+cIntSize, 1)
+	m.storeInt32(l.WLock, 1)
+}
+
+// notOwner is what IPC_SET says to us for a set of another account (its
+// owner and creator someone else, we not root), which one account cannot
+// make: it stands in for sysvCheck in checkReusable.
+func notOwner(int32) syscall.Errno { return syscall.EPERM }
+
+// wantValues fails the test unless the semaphores of set id hold want.
+func wantValues(t *testing.T, id int32, want ...int) {
+	t.Helper()
+	for i, w := range want {
+		if got, e := sysvValue(id, i); e != 0 || got != w {
+			t.Fatalf("semaphore %d: %d, %v; want %d", i, got, e, w)
+		}
+	}
+}
+
 // TestSysVCreateRefusesALargerSet: another program's set at the lock file's
 // key with more semaphores than ours: the open refuses it and changes nothing
 // (C 1.0's SETALL would read three values from its two-element array, rlmdb
-// KNOWN_C_BUGS.md row 46).
+// KNOWN_C_BUGS.md row 46). The size check comes first: the set is ours (the
+// owner branch would take it), and a lock file that names it does not help
+// either.
 func TestSysVCreateRefusesALargerSet(t *testing.T) {
 	l := sysvTestLayout(t)
 	f, m, id := fileWithSet(t, l, 3)
@@ -178,24 +206,32 @@ func TestSysVCreateRefusesALargerSet(t *testing.T) {
 	if _, err := createSysVLocks(m, f.Fd(), 0o600, l); err != syscall.EEXIST {
 		t.Fatalf("create: %v, want EEXIST", err)
 	}
-	for i, want := range []int{11, 12, 13} {
-		if got, e := sysvValue(id, i); e != 0 || got != want {
-			t.Fatalf("semaphore %d: %d, %v; want %d", i, got, e, want)
-		}
-	}
+	wantValues(t, id, 11, 12, 13)
 	if got := m.loadInt32(l.RLock); got != 0 {
 		t.Fatalf("set id %d stored", got)
 	}
+
+	nameSet(m, l, id)
+	if _, err := createSysVLocks(m, f.Fd(), 0o600, l); err != syscall.EEXIST {
+		t.Fatalf("create with the set named: %v, want EEXIST", err)
+	}
+	wantValues(t, id, 11, 12, 13)
+	if got := m.loadInt32(l.RLock + cIntSize); got != 1 {
+		t.Fatalf("rlocked reset to %d", got)
+	}
 }
 
-// TestSysVCreateReusesASetOfTwo: a set of two at the key (as a process that
-// died with the environment open leaves it) is ours: the open takes it over
-// and resets both semaphores.
+// TestSysVCreateReusesASetOfTwo is the owner branch: a set of two at the
+// key that we own, with a lock file that names no set (new, or reset
+// since): the open takes it over and resets both semaphores, as C does.
 func TestSysVCreateReusesASetOfTwo(t *testing.T) {
 	l := sysvTestLayout(t)
 	f, m, id := fileWithSet(t, l, 2)
 	if e := sysvSetValues(id, []uint16{0, 0}); e != 0 {
 		t.Fatal(e)
+	}
+	if named := namedSet(m, l); named != noSet {
+		t.Fatalf("a new lock file names set %d", named)
 	}
 	locks, err := createSysVLocks(m, f.Fd(), 0o600, l)
 	if err != nil {
@@ -204,10 +240,101 @@ func TestSysVCreateReusesASetOfTwo(t *testing.T) {
 	if locks.r.sysv.semid != id || locks.w.sysv.semid != id || m.loadInt32(l.RLock) != id {
 		t.Fatalf("set %d: took %d and %d, stored %d", id, locks.r.sysv.semid, locks.w.sysv.semid, m.loadInt32(l.RLock))
 	}
-	for i := 0; i < 2; i++ {
-		if got, e := sysvValue(id, i); e != 0 || got != 1 {
-			t.Fatalf("semaphore %d: %d, %v; want 1", i, got, e)
+	wantValues(t, id, 1, 1)
+}
+
+// TestSysVCreateTakesOverTheSetTheLockFileNames is the lock-file branch:
+// the lock file names the set of two at the key, as a process that died
+// with the environment open leaves them. checkReusable takes it without the
+// owner check, so a set another account left behind would be taken too
+// (played by notOwner); the open then resets the set and the flags.
+func TestSysVCreateTakesOverTheSetTheLockFileNames(t *testing.T) {
+	l := sysvTestLayout(t)
+	f, m, id := fileWithSet(t, l, 2)
+	if e := sysvSetValues(id, []uint16{0, 0}); e != 0 {
+		t.Fatal(e)
+	}
+	nameSet(m, l, id)
+	if named := namedSet(m, l); named != id {
+		t.Fatalf("the lock file names set %d, not %d", named, id)
+	}
+	if err := checkReusable(id, id, notOwner); err != nil {
+		t.Fatalf("a named set of another account refused: %v", err)
+	}
+
+	locks, err := createSysVLocks(m, f.Fd(), 0o600, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if locks.r.sysv.semid != id || locks.w.sysv.semid != id || m.loadInt32(l.RLock) != id {
+		t.Fatalf("set %d: took %d and %d, stored %d", id, locks.r.sysv.semid, locks.w.sysv.semid, m.loadInt32(l.RLock))
+	}
+	wantValues(t, id, 1, 1)
+	if m.loadInt32(l.RLock+cIntSize) != 0 || m.loadInt32(l.WLock) != 0 {
+		t.Fatal("flags not cleared")
+	}
+}
+
+// TestSysVCheckReusableRefusesAnUnnamedSetOfAnotherAccount: a set of two at
+// the key that the lock file does not name is taken if it is ours (the
+// owner branch) and refused with EEXIST if it is another account's (played
+// by notOwner): another program's set whose key collides, which C would
+// take over. The lock file names no set (new: noSet), another set, or this
+// one in a table of another format (then RLock is not mtb_semid). Errors
+// other than a refusal pass through.
+func TestSysVCheckReusableRefusesAnUnnamedSetOfAnotherAccount(t *testing.T) {
+	l := sysvTestLayout(t)
+	_, m, id := fileWithSet(t, l, 2)
+	if e := sysvSetValues(id, []uint16{3, 4}); e != 0 {
+		t.Fatal(e)
+	}
+	nameSet(m, l, id)
+	other := *l
+	other.LockFormat ^= 0x1000
+	otherFormat := namedSet(m, &other)
+	if otherFormat != noSet {
+		t.Fatalf("a table of another format names set %d", otherFormat)
+	}
+	for _, named := range []int32{noSet, id + 1, otherFormat} {
+		if err := checkReusable(id, named, notOwner); err != syscall.EEXIST {
+			t.Fatalf("named %d, not the owner: %v, want EEXIST", named, err)
 		}
+		if err := checkReusable(id, named, sysvCheck); err != nil {
+			t.Fatalf("named %d, the owner: %v", named, err)
+		}
+	}
+	removed := func(int32) syscall.Errno { return syscall.EINVAL }
+	if err := checkReusable(id, noSet, removed); err != syscall.EINVAL {
+		t.Fatalf("a removed set: %v, want EINVAL", err)
+	}
+	wantValues(t, id, 3, 4)
+}
+
+// TestSysVNamedSetNeedsATableOfThisFormat: the lock file names a set only
+// if it holds a version 2 table of this platform: a new file is all zeros,
+// and 0 is a valid id.
+func TestSysVNamedSetNeedsATableOfThisFormat(t *testing.T) {
+	l := sysvTestLayout(t)
+	_, m := mapTestFile(t, int(l.FileSize(1)))
+	if named := namedSet(m, l); named != noSet {
+		t.Fatalf("a new file names set %d", named)
+	}
+	nameSet(m, l, 0)
+	if named := namedSet(m, l); named != 0 {
+		t.Fatalf("names set %d, not 0", named)
+	}
+	m.storeInt32(l.RLock, 7)
+	if named := namedSet(m, l); named != 7 {
+		t.Fatalf("names set %d, not 7", named)
+	}
+	other := *l
+	other.LockFormat++
+	if named := namedSet(m, &other); named != noSet {
+		t.Fatalf("a table of another format names set %d", named)
+	}
+	m.storeUint32(MagicOffset, 0)
+	if named := namedSet(m, l); named != noSet {
+		t.Fatalf("a table without the magic names set %d", named)
 	}
 }
 

@@ -360,11 +360,15 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   semaphores for LMDB 0.9 lock files, as on macOS (NetBSD's names are 14
   characters, as C's), and for LMDB 1.0 lock files the SysV semaphore set
   of C 1.0 (`semget(ftok(lockfile, 'M'))`), which tells the next writer
-  about one that died. The first opener of such a lock file refuses a set
-  at its key that is not a set of two it may change (another program's
-  set whose `ftok` key collides: `EEXIST` for a larger one, the
-  `semctl` error for another user's), where C 1.0 and rlmdb before
-  `2fb635e` reset it (rlmdb `KNOWN_C_BUGS.md` row 46). `MDB_FDATASYNC` is
+  about one that died. The first opener of such a lock file takes over the
+  set at its key only if it has two semaphores and is the environment's:
+  the stale lock file names it (a process that died with the environment
+  open left it, whatever account it ran as) or the opener's account owns
+  it. Any other set fails the open with `EEXIST` and is left alone
+  (another program's set whose `ftok` key collides, a larger one, or
+  another account's set the lock file does not name), where C 1.0 and
+  rlmdb before `2fb635e` reset it (rlmdb `KNOWN_C_BUGS.md` row 46,
+  rlmdb `53dac33`). `MDB_FDATASYNC` is
   `fsync`. On OpenBSD, which has
   no unified buffer cache, every write to the data file is followed by
   `msync(MS_INVALIDATE)` of the map, widened to whole OS pages where C's

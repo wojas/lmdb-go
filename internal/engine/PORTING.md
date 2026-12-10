@@ -710,6 +710,18 @@ Divergences from rlmdb on the BSDs (none changes a file):
 * OpenBSD has no `O_DIRECT` for copies: nothing to do, the copy target is
   never opened with it here ("Design decisions").
 
+## Platforms: rlmdb's lock and platform commits of `c263389..bd52132`
+
+The commits of the sync to `bd52132` that touch `internal/lockfile`,
+`internal/sys` and the build constraints, ported on branch
+`t3/extend-platform-lock-support`; the engine's are in the sync section
+above. "Compile-checked" means built and vetted for that `GOOS`, nothing
+run there.
+
+| rlmdb | what | here |
+|---|---|---|
+| `53dac33` (merged in `ad8b561`) | the SysV exclusive opener takes over the set its stale lock file names (row 46) | ported (`namedSet`, read before the table is reset; `checkReusable` checks the size first, then takes the set the lock file names, then one that passes the owner check, and turns that check's `EPERM` and `EACCES` into `EEXIST`); rlmdb's tests on macOS's SysV semaphores, with `notOwner` playing another account (`TestSysVCreateTakesOverTheSetTheLockFileNames`, `TestSysVCheckReusableRefusesAnUnnamedSetOfAnotherAccount`, `TestSysVNamedSetNeedsATableOfThisFormat`, the named case of `TestSysVCreateRefusesALargerSet`); not run on a BSD |
+
 ## Open items
 
 * `MemLock` doubles as the test stand-in for the lock file; the real
