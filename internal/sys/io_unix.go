@@ -49,6 +49,14 @@ func DupFile(fd uintptr) (*os.File, error) {
 	return os.NewFile(uintptr(nfd), "copy"), nil
 }
 
+// ErrBadHandle is the error of a read or write on a descriptor that cannot
+// be one (mdb_filehandle_t -1): EBADF.
+const ErrBadHandle = syscall.EBADF
+
+// InvalidHandle reports whether fd cannot be a descriptor: -1 (rlmdb-capi's
+// borrow_handle). Other bad descriptors fail when they are duplicated.
+func InvalidHandle(fd uintptr) bool { return fd == ^uintptr(0) }
+
 // IsMissing reports whether err, from opening path, says the file does not
 // exist (ENOENT, also for a missing directory; a file where a directory
 // should be is ENOTDIR, an error).

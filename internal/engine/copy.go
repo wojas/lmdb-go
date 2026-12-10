@@ -108,17 +108,17 @@ func (e *Env) CopyTo(w io.Writer, flags uint32) error {
 	return e.copyPlain(w)
 }
 
-// copyPlain is mdb_env_copyfd0.
-func (e *Env) copyPlain(w io.Writer) error {
-	ps := e.pageSize
-	buf := make([]byte, max(plainChunk, 2*ps))
-	txn := new(Txn)
+// beginWithMetaPages is the start of mdb_env_copyfd0 and of LMDB 1.0's
+// mdb_env_incr_dumpfd (rlmdb's begin_with_meta_pages): it begins in txn
+// the read transaction that pins the snapshot to copy and reads the two
+// meta pages into metas (two pages) while no commit can change them, so
+// that the snapshot is the newest of them. On error txn has ended.
+func (e *Env) beginWithMetaPages(txn *Txn, metas []byte) error {
 	// Do the lock/unlock of the reader mutex before starting the write
 	// lock, so read txns do not block writers.
 	if err := e.BeginRead(txn); err != nil {
 		return err
 	}
-	defer txn.Abort()
 	txn.Reset()
 	// Temporarily block writers until we snapshot the meta pages; the
 	// read transaction must start after that. C takes no lock without a
@@ -146,7 +146,7 @@ func (e *Env) copyPlain(w io.Writer) error {
 			copySnapshotHook()
 		}
 		if err == nil {
-			err = readExactAt(e.dataFile, buf[:2*ps], 0)
+			err = readExactAt(e.dataFile, metas, 0)
 		}
 		if uerr := e.lock.UnlockWriter(); err == nil {
 			err = uerr
@@ -155,8 +155,21 @@ func (e *Env) copyPlain(w io.Writer) error {
 	e.writerMu.Unlock()
 	runtime.UnlockOSThread()
 	if err != nil {
+		txn.Abort()
 		return err
 	}
+	return nil
+}
+
+// copyPlain is mdb_env_copyfd0.
+func (e *Env) copyPlain(w io.Writer) error {
+	ps := e.pageSize
+	buf := make([]byte, max(plainChunk, 2*ps))
+	txn := new(Txn)
+	if err := e.beginWithMetaPages(txn, buf[:2*ps]); err != nil {
+		return err
+	}
+	defer txn.Abort()
 	e.snapshotMetas(buf[:2*ps], txn.txnid)
 	if err := writeAll(w, buf[:2*ps]); err != nil {
 		return err
