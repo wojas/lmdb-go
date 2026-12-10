@@ -3,10 +3,14 @@
 Status of the engine port (PLAN.md). rlmdb sources: `rlmdb/src/core/*.rs`
 and `format/*`.
 
-**Sync point: rlmdb `c263389`** (its main with ledger rows 58 and 59,
+**Sync point: rlmdb `bd52132`** (its main with LMDB 1.0's two-phase
+commit, `MDB_PREVSNAPSHOT`, `MDB_WRITEMAP` with C's limits, incremental
+backups, the opt-in features with `split-freelist`, and the platforms
+Android, illumos and every Apple system); "Sync with rlmdb
+`c263389..bd52132`" below says which branch ported what.
+The previous sync points were `c263389` (its main with ledger rows 58 and 59,
 `MDB_CURRENT` keeping the cursor's key and moves after a failed search,
-and row 19's handles at a nested abort aligned with this port's fix).
-The previous sync points were `7c60f17` (its main with the limits on
+and row 19's handles at a nested abort aligned with this port's fix), `7c60f17` (its main with the limits on
 databases and reader slots, ledger rows 53 to 60, and the Windows fixes
 of the file length and of the open race), `3a52745`
 (its main with the review-round fixes and the C references at the 0.9.37
@@ -17,9 +21,8 @@ repository root the Cargo workspace and vendored the C sources in
 `rust/` tree is `5a2ebd2` of the restructured history. The "Sync with
 rlmdb" sections below list what happened to each commit since; rlmdb's
 BSD commits up to `3df6995` are the BSD port's (branch `stage7-bsd`).
-Ahead of the sync point: rlmdb's two-phase commit (`328d805`,
-`49dc0d6`; "Two-phase commit" below), and of `bd52132` the commits the
-ledger names.
+rlmdb's two-phase commit (`328d805`, `49dc0d6`) was ported ahead of
+`bd52132` ("Two-phase commit" below).
 
 ## File map
 
@@ -672,6 +675,52 @@ libraries (`librlmdb` and two `liblmdb` stand-ins) and ship LMDB 1.0's
 | `4cfda85` | a new database's record goes where C's `mdb_dbi_open` puts it | already there (`findOrCreateNamedDB`, `f19cfe7`); comments aligned |
 | `593ddd2` | a nested transaction's abort keeps the handles of its parent's databases | already there (`Txn.hasView`, `e559ba3`, the same test as `TxnDb::is_live_view` plus the table's generation); rlmdb's tests ported (`TestChildAbortKeepsHandlesAfterTheParentEmptiedTheMainDB`, `TestChildAbortClosesTheHandleOfADatabaseOnlyTheChildHad`, `TestChildAbortClosesTheHandleOfADatabaseDeletedElsewhere`; `tests/engine` `TestCgoChildAbortAfterEmptiedMain` against C 0.9) |
 | `c263389` | a main DB out of order, against C 0.9 and C 1.0 | ported: the unsorted-main tests break the order with a comparator changed for one put (`unsortedMain`) and expect the records of its C trace; `tests/engine` `TestCgoSortedMainManyDatabases` (600 databases) against C 0.9 |
+
+## Sync with rlmdb `c263389..bd52132`
+
+Branch `t3/rlmdb-bd52132-sync` and the branches merged into it, oldest
+first (merge commits left out), with the same meaning of "already there"
+and "ported". Three parts were ported on their own branches: the lock
+files and platforms ("lock-file branch"), the incremental backups
+("incremental branch") and the interop peer's and the write
+differential's two-phase steps ("gopeer branch"); their rows say so.
+
+| rlmdb | what | here |
+|---|---|---|
+| `53dac33` | the SysV exclusive opener takes over the set its stale lock file names | lock-file branch |
+| `328d805`, `49dc0d6` | two-phase commit | already there ("Two-phase commit" below) |
+| `cbc01d4`, `78bd864` | two-phase commit in the write differential and across processes | gopeer branch |
+| `efe64c0` | docs: two-phase commit is implemented | not applicable (rlmdb's docs; `lmdb/DEVIATIONS.md` has the port's) |
+| `9ff9be3`, `0a1afd3` | rlmdb's C test programs and `install-libs.sh` | not applicable (no C API here) |
+| `a3e2d28` | nested transactions refused under `MDB_WRITEMAP`, as C | ported (`beginNested`; `TestNestedTransactionsAreRefusedWithWriteMap`, `lmdb` `TestWriteMapNested`) |
+| `d3f42e9` | `MDB_WRITEMAP` through the C API against C 0.9 and C 1.0 | ported as `TestWriteMapLeavesTheSameFiles` and `tests/engine` `TestCgoWriteMapLimits` (against C 0.9 through `tests/cgolmdb`) |
+| `4b26033` | `MDB_WRITEMAP` for a write open refused on OpenBSD (`ENOTSUP`) | ported (`sys.CheckWriteMap`; `TestWriteMapIsRefusedOnOpenBSD`) |
+| `a4b351c` | docs: `MDB_WRITEMAP` with C's limits | ported (`lmdb/DEVIATIONS.md`, the flag's docs) |
+| `719bdf0`, `99a561d`, `e18b157`, `6a80e93`, `ec9e0af`, `06a8f59`, `375e540`, `3ac5df8`, `3a334eb`, `1287231`, `ab25f66`, `b343326`, `87076f7` | rlmdb's scripts, CI, Cargo profile and test scopes | not applicable |
+| `836e3e9` | rows 65 and 66: C 1.0's incremental load | incremental branch |
+| `eed4cb5` | `MDB_PREVSNAPSHOT`, for both formats | ported (`readHeader`'s previous, `metaByIn`, `endPrevSnapshot`, `register`'s claim; `lmdb` `prevsnapshot_test.go`) |
+| `7af058c` | `MDB_PREVSNAPSHOT` against C 1.0 | ported (`tests/lockfile` `TestPrevSnapshotFilesAsC`, `TestPrevSnapshotCWaitsForTheFirstCommit`, `TestPrevSnapshotReadOnlyNextToC`; C 0.9 audits the 0.9 files) |
+| `b38ed0e` | the tools' `-v` | not applicable: the commands in `cmd/` keep lmdb-go's options |
+| `0b0e5f7`, `a66e203` | the interop `MDB_PREVSNAPSHOT` scenario | gopeer branch (`--prevsnapshot`); the scenario's run against the port after the merge |
+| `53aac47` | docs: `MDB_PREVSNAPSHOT` is implemented | ported (`lmdb.PrevSnapshot`'s docs, `lmdb/DEVIATIONS.md`) |
+| `9ce7815` | a handle closing with the exclusive lock publishes the newest txnid (row 70) | ported (`publishNewestAtClose`) |
+| `eff18f3` | `MDB_PREVSNAPSHOT` with two-phase commit; no rollback while the flag lasts | ported (`writeMeta` ends the flag; `TestPrevSnapshotPreparedCommitEndsTheFlag`) |
+| `b629dcb` | a rollback while the flag lasts is C's, then ends the flag (row 71) | ported (`Rollback`; `TestPrevSnapshotRollbackEndsTheFlag`) |
+| `e89a4eb`, `ea7e2cf`, `8c91617`, `5feca14`, `d8672be`, `a6e9b28`, `455730f`, `222dfd5`, `d846177`, `aa4b81b`, `3a14f9b`, `670702e`, `4355c6d`, `bdde3a0`, `d7f478a` | incremental backups and their tests | incremental branch |
+| `a6ee0b0`, `42195c4` | the interop scenarios' item counts scale with small pages; `pagesize10.rs` at 16 KiB pages | not applicable (rlmdb's interop harness) |
+| `a30b9e5` | a C callback that unwinds aborts | not applicable (no C callbacks here) |
+| `b35bbe2`, `d21f053`, `8ac4ff9`, `ecbc020` | READMEs and rlmdb's `AGENTS.md` | not applicable |
+| `74817b2` | opt-in features by name, environment variables per environment | ported (`feature.go`, `variables.go`, `sys.SecureGetenv`; `lmdb` `Features`, `Env.EnableFeature`, ...; rlmdb's `feature.rs`, `features.rs`, `default_format.rs` and `capi_features.c` tests); `LMDBGO_DEFAULT_FORMAT` replaced by `RLMDB_DEFAULT_FORMAT` (owner's decision) |
+| `aeabf98` | docs: features and variables | ported (`lmdb/DEVIATIONS.md`, the README) |
+| `b69e89b` | the cursor differential accepts row 59 one op later | not applicable: rlmdb's random cursor differential against C's `mtest`; row 59 here: `TestMovesAfterAFailedSearch`, `tests/engine` `TestCgoMovesAfterAFailedSearch` |
+| `251405c`, `37106c9`, `72a2aaf`, `04b083c` | the feature `split-freelist`, a half-written pair left as it is | ported (see the ledger); rollback of a no-op commit refused (`d4dbc84`'s `rollback.rs`: `TestRollbackSameSnapshot`) |
+| `9a9aef5` | `NO_LOCK`: a writer names the file's newest snapshot at its begin | ported (`beginWrite`; `TestNoLockWriterNamesTheNewestSnapshot`) |
+| `8d61bc6`, `6852d62`, `394f91b`, `7ab147d`, `67511dd`, `90d95a4`, `d61b31b`, `dd0a89a`, `458d67a`, `adb1b23`, `d56d55b`, `3af7256`, `5d0878e`, `e16da88`, `eab054b`, `70d44ee`, `f8b799b`, `686fe4e`, `c337f0d` | rlmdb's documentation site | not applicable |
+| `9ffe9ab` | cargo 1.100's build directory | ported where the tests find rlmdb's binaries (`coracle.InteropBin` looks in both layouts) |
+| `8aab953`, `5923abb`, `b8ca2cb` | Android | lock-file branch |
+| `8530349` | every Apple system | lock-file branch |
+| `a9c055d` | illumos and Solaris | lock-file branch |
+| `300f36d`, `43125f6` | rlmdb's interop tool time limits, the tools' binary names | not applicable (the tests here run `rtools`, whose name stays) |
 
 ## Two-phase commit: rlmdb `328d805`, `49dc0d6` (ahead of the sync point)
 
