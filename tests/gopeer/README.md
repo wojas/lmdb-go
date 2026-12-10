@@ -180,12 +180,14 @@ sides, or Go and C 0.9, it is skipped.
 |---|---:|---:|---:|
 | macOS (arm64), rlmdb `bd52132` | 175 / 175 | 245 / 245 | 5 / 5 |
 | Linux arm64, glibc (Debian bookworm), rlmdb `bd52132` | 175 / 175 | 245 / 245 | 5 / 5 |
+| Linux x86-64, glibc (Ubuntu, native), rlmdb `bd52132` | 175 / 175 | 245 / 245 | 5 / 5 |
 | Linux arm64, musl (Alpine) | 165 / 165 | 231 / 231 | 5 / 5 |
 | Linux x86-64, glibc (Debian bookworm, under Rosetta) | 165 / 165 | 231 / 231 | 5 / 5 |
 | Windows 10 (x86-64, MinGW-w64) | 165 / 165 | 231 / 231 | 5 / 5 |
 
-The `bd52132` rows are from 2026-12-10 (macOS) and 2026-12-11 (Linux,
-the matrix in a 2 GB `rust:1-bookworm` container). The musl row is from
+The `bd52132` rows are from 2026-12-10 (macOS) and 2026-12-11 (Linux
+arm64: the matrix in a 2 GB `rust:1-bookworm` container; Linux x86-64:
+natively on a Xeon W-2150B with Go 1.27.3 and cargo 1.99.1). The musl row is from
 2026-11-02, with rlmdb's main at `0f902b4`; the x86-64 row is from the
 final validation (2026-11-01), with
 rlmdb's main after its restructuring (with `Peer::External` on top; the
@@ -218,6 +220,7 @@ above, so the harness reports it as `SKIPPED partly`.
 |---|---:|---:|
 | macOS (arm64), rlmdb `bd52132` | 175 / 175 | 5 / 5 |
 | Linux arm64, glibc (Debian bookworm), rlmdb `bd52132` | 175 / 175 | 5 / 5 |
+| Linux x86-64, glibc (Ubuntu, native), rlmdb `bd52132` | 175 / 175 | 5 / 5 |
 | Linux arm64, musl (Alpine) | 165 / 165 | 5 / 5 |
 | Windows 10 (x86-64, MinGW-w64) | 162 / 165 | 5 / 5 |
 
