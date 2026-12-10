@@ -81,6 +81,10 @@ func (txn *Txn) Prepare() error {
 // while no read transaction (of any process using the lock file) uses the
 // snapshot of id; otherwise it returns CantRollback and writes nothing.  A
 // reader slot of a process that died counts until ReaderCheck clears it.
+// It also returns CantRollback if the snapshot before id holds the same
+// data as id's (the same database records and last page), where a
+// rollback would change nothing: C rolls back to the same data and
+// reports success, which a two-phase commit would take for an undo.
 // Once rolled back, the pages of that commit are free again and the next
 // commit gets id again.  A DBI the rolled-back transaction created stays
 // open but names a database that does not exist; using it fails with

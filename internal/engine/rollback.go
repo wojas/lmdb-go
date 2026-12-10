@@ -18,7 +18,9 @@
 // What rlmdb adds to C's checks (rlmdb KNOWN_C_BUGS.md rows 62 and 63):
 // the previous meta page must hold a committed snapshot (after the
 // rollback of an odd N, C's own meta page has mm_txnid 1, which C's check
-// takes for a snapshot), and no reader may still use N.
+// takes for a snapshot), it must hold another snapshot than the newest
+// one (else the rollback would change no data), and no reader may still
+// use N.
 //
 // The order is chosen for readers that begin meanwhile (they take no
 // lock): first mti_txnid names N - 1, so new readers take that snapshot,
@@ -51,6 +53,10 @@ import (
 //     or a second rollback in a row), or a read transaction uses txnid (in
 //     the lock file, also of other processes; without one, of this
 //     process; a dead reader's slot counts until ReaderCheck clears it).
+//   - MDB_CANT_ROLLBACK, nothing written: the previous meta page holds the
+//     same snapshot as the newest one (the same DB records and last page),
+//     so the rollback would change no data. Not in C, which rolls back to
+//     the same data and reports success (rlmdb d4dbc84).
 //   - EACCES for a read-only environment (C fails writing, with EBADF,
 //     and goes MDB_PANIC).
 //   - EINVAL after Close.
@@ -98,6 +104,13 @@ func (e *Env) Rollback(txnid uint64) error {
 	// (a damaged file could hold equal txnids, and the page written would
 	// then be the previous one).
 	if !holdsSnapshot(&previous) || newest != int(txnid&1) {
+		return format.CantRollback
+	}
+	// Not in C: a rollback that would leave the data as it is (the
+	// previous page holds the same snapshot) is not an undo, which a
+	// two-phase commit would take for one. C rolls back and reports
+	// success.
+	if previous.DBs == current.DBs && previous.LastPgno == current.LastPgno {
 		return format.CantRollback
 	}
 	// New readers take the previous snapshot from here on; then no reader

@@ -704,3 +704,50 @@ func TestRollbackByOtherProcess(t *testing.T) {
 		}
 	}
 }
+
+// TestRollbackSameSnapshot: a rollback is refused (CantRollback, nothing
+// written) when the previous meta page holds the same snapshot as the
+// newest one, as a commit that split its free pages leaves them (rlmdb
+// d4dbc84): the rollback would change no data. The file is made by hand:
+// the newest meta page is copied into the other one with the txnid before.
+func TestRollbackSameSnapshot(t *testing.T) {
+	for _, c := range twoPhaseCases(t) {
+		t.Run(c.name, func(t *testing.T) {
+			env := openTwoPhase(t, c)
+			put2(t, env, "k", "v1")
+			id := put2(t, env, "k", "v2")
+			path, err := env.Path()
+			must(t, err)
+			must(t, env.Close())
+			file := filepath.Join(path, "data.mdb")
+			b, err := os.ReadFile(file)
+			must(t, err)
+			ps := pageSizeOf(t, b)
+			off := format.Format(c.f).Layout().MetaOffset()
+			newest := int(id & 1)
+			m, ok := format.ReadMeta(b[newest*ps+off:])
+			if !ok || m.TxnID != uint64(id) {
+				t.Fatalf("meta page %d: txnid %d, want %d", newest, m.TxnID, id)
+			}
+			m.TxnID--
+			m.Write(b[(newest^1)*ps+off:])
+			must(t, os.WriteFile(file, b, 0o644))
+
+			env2, err := NewEnv()
+			must(t, err)
+			defer env2.Close()
+			must(t, env2.Open(path, c.flags, 0o644))
+			if err := env2.Rollback(id); !isErrno(err, CantRollback) {
+				t.Errorf("Rollback to the same snapshot: %v, want MDB_CANT_ROLLBACK", err)
+			}
+			after, err := os.ReadFile(file)
+			must(t, err)
+			if string(after) != string(b) {
+				t.Error("the refused rollback changed the file")
+			}
+			if v, rid := get2(t, env2, "k"); v != "v2" || rid != id {
+				t.Errorf("after the refused rollback: %q at %d, want v2 at %d", v, rid, id)
+			}
+		})
+	}
+}
