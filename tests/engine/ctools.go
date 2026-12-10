@@ -21,8 +21,9 @@ import (
 
 // cBin is the directory of the C oracle binaries: $RLMDB_BIN (for example
 // the output of scripts/build-c-writeops.sh or cmd/build-c-oracles), or
-// rlmdb's interop build under $RLMDB_DIR
-// (target/release/build/rlmdb-interop-*/out/bin).
+// rlmdb's interop build under $RLMDB_DIR (coracle.InteropBin:
+// target/release/build/rlmdb-interop-*/out/bin, or with cargo 1.100
+// target/release/build/rlmdb-interop/*/out/bin).
 func cBin() string {
 	if d := os.Getenv("RLMDB_BIN"); d != "" {
 		return d
