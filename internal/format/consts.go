@@ -19,14 +19,15 @@ const (
 	NoLock       uint32 = 0x400000  // MDB_NOLOCK
 	NoReadahead  uint32 = 0x800000  // MDB_NORDAHEAD
 	NoMemInit    uint32 = 0x1000000 // MDB_NOMEMINIT: accepted, ignored
-	PrevSnapshot uint32 = 0x2000000 // MDB_PREVSNAPSHOT (1.0): rejected
+	PrevSnapshot uint32 = 0x2000000 // MDB_PREVSNAPSHOT (1.0): the previous snapshot until the first commit; both formats
 
 	// Changeable are the env flags that may be changed on an open
 	// environment (CHANGEABLE).
 	Changeable = NoSync | NoMetaSync | MapAsync | NoMemInit
 	// Changeless are the env flags that can only be given at open time
-	// (CHANGELESS).
-	Changeless = FixedMap | NoSubdir | ReadOnly | WriteMap | NoTLS | NoLock | NoReadahead
+	// (CHANGELESS). LMDB 1.0's also holds MDB_PREVSNAPSHOT, which 0.9 does
+	// not know, and MDB_REMAP_CHUNKS, which is not implemented.
+	Changeless = FixedMap | NoSubdir | ReadOnly | WriteMap | NoTLS | NoLock | NoReadahead | PrevSnapshot
 )
 
 // Database flags (mdb_dbi_open), lmdb.h "mdb_dbi_open Database Flags".

@@ -41,10 +41,22 @@ func TestMain(m *testing.M) {
 //   - rollback:<id> prints READY, waits for a line on stdin, then rolls
 //     back the commit of transaction id (Env.Rollback), commits key
 //     "helper" = "yes" if that worked, and prints RESULT and the error;
-//     rollback-only:<id> does not commit.
+//     rollback-only:<id> does not commit;
+//   - peer:<format> opens nothing until told to: it answers commands
+//     (runPrevPeer).
 //
 // A mode with the prefix "nolock-" opens the environment with NoLock.
 func runHelper(mode, path string) int {
+	if f, ok := strings.CutPrefix(mode, "peer:"); ok {
+		// PrevSnapshot's peer (prevsnapshot_test.go): opens on command.
+		switch f {
+		case V09.String():
+			return runPrevPeer(V09, path)
+		case V10.String():
+			return runPrevPeer(V10, path)
+		}
+		return 2
+	}
 	var flags uint
 	if m, ok := strings.CutPrefix(mode, "nolock-"); ok {
 		mode, flags = m, NoLock

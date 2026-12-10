@@ -20,6 +20,13 @@
 //     coordinates nothing there; AGENTS.md rule 2a). It exists while one of
 //     them is open, that is until the teardown of the last (Env.Close, or
 //     the end of the last transaction that outlived it).
+//   - A NoLock handle opened with MDB_PREVSNAPSHOT claims the file as a
+//     handle with a lock file does, until its first commit
+//     (shareRegistration): it reads and writes on top of the previous
+//     snapshot, which the other handles' readers and writers know nothing
+//     of. This is the in-process counterpart of the exclusive lock that C
+//     keeps on the lock file until then (C coordinates nothing without
+//     one; rlmdb eed4cb5).
 //   - A handle with a lock file and a NoLock handle never share a file
 //     (their readers would be invisible to each other's writers): whichever
 //     comes second gets EBUSY. So does a read-only handle without a lock
@@ -285,4 +292,24 @@ func unregister(id envID) {
 		releaseFile(id.lock)
 	}
 	registryMu.Unlock()
+}
+
+// shareRegistration turns the exclusive claims of a NoLock handle opened
+// with MDB_PREVSNAPSHOT into the shared claims of a NoLock handle, with
+// mem (the handle's own region) as the region the data file's handles
+// share: at the handle's first commit, where C shares the locks of a lock
+// file (mdb_env_share_locks in mdb_txn_commit). From then on other NoLock
+// handles may open the file. rlmdb's Registration::share.
+func shareRegistration(id *envID, mem *MemLock) {
+	registryMu.Lock()
+	defer registryMu.Unlock()
+	id.shared = true
+	if e, ok := regPaths[id.path]; ok && e.handles == 0 {
+		e.handles = 1
+	}
+	for _, file := range id.files {
+		if e, ok := regFiles[file]; ok && e.handles == 0 {
+			e.handles, e.shared = 1, mem
+		}
+	}
 }

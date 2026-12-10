@@ -479,6 +479,21 @@ counts of the API's hot paths are pinned by `lmdb/alloc_test.go`.
   cannot express them: a nested or read transaction's `Prepare` is
   `EINVAL` with nothing changed (rlmdb aborts the nested one, which its
   `prepare(self)` consumes; C commits it into its parent).
+* `MDB_PREVSNAPSHOT` (rlmdb `eed4cb5`, `9ce7815`, `eff18f3`, `b629dcb`),
+  for both formats, with rlmdb's fixes of C 1.0's rows 67 to 71: the
+  first commit publishes its own txnid (`endPrevSnapshot`; C the older
+  one, row 67); a read-only handle that shares the environment leaves
+  `mti_txnid` alone and copies the older meta page under the writer lock
+  (`takePrevious`, `Env.prevShared`; C publishes the older txnid for
+  every process, row 68): the one read path that waits for the writer
+  lock; a plain copy is one of the previous snapshot (`snapshotMetas`;
+  row 69); a handle that closes holding the exclusive lock publishes the
+  newest txnid first (`publishNewestAtClose`; row 70); a rollback while
+  the flag lasts is C's and then ends the flag (row 71). A `NoLock`
+  handle with the flag claims the data file exclusively in the registry
+  until its first commit (`shareRegistration`, rlmdb's
+  `Registration::share`). The flag ends in `writeMeta`, so a prepared
+  transaction's commit ends it and its prepare does not.
 * Every KNOWN_C_BUGS.md decision of rlmdb is kept as rlmdb implements it
   (the differential test exercises the cursor-state ones with rlmdb's
   repairs of C's side).

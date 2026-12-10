@@ -256,7 +256,7 @@ func (e *Env) beginWrite() (*Txn, error) {
 func (e *Env) lockWriter(m *sys.DataMap) error {
 	if e.writer.newestTxnID == nil {
 		e.writer.newestTxnID = func() (uint64, error) {
-			meta, err := e.pickMetaIn(e.writer.waitMap)
+			meta, err := e.publishedMetaIn(e.writer.waitMap)
 			return meta.TxnID, err
 		}
 	}

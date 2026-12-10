@@ -15,6 +15,12 @@
 // and the map size of a commit; magic and version stay. Then mti_txnid
 // names N - 1.
 //
+// An environment opened with MDB_PREVSNAPSHOT that has not committed yet
+// presents N - 1 already; the rollback of N writes the same page and
+// publishes the same txnid, and then ends the flag, as the first commit
+// would. C keeps the flag, whose rule (the older meta page) then picks the
+// page the rollback wrote (rlmdb KNOWN_C_BUGS.md row 71, b629dcb).
+//
 // What rlmdb adds to C's checks (rlmdb KNOWN_C_BUGS.md rows 62 and 63):
 // the previous meta page must hold a committed snapshot (after the
 // rollback of an odd N, C's own meta page has mm_txnid 1, which C's check
@@ -64,6 +70,20 @@ import (
 //     page is written back whole (C writes back only its txnid and last
 //     page, over the zeroed records: row 64) and the environment is
 //     unusable (MDB_PANIC), as after a failed commit.
+//
+// With MDB_PREVSNAPSHOT, before the environment's first commit, it reads
+// the previous snapshot and reports its txnid (Info), one less than the
+// newest commit: the meta pages hold consecutive txnids, so the txnid to
+// roll back is the reported one plus one. The rollback is the one without
+// the flag (the same checks, the same page written, the previous txnid
+// published), after which the flag ends as after the first commit: the
+// exclusive lock on the lock file is shared, and the environment reports
+// and reads the snapshot that is now the newest, the one it read already.
+// A rollback of the reported txnid fails, as it is not the newest commit;
+// a read-only handle keeps the flag (EACCES). A failed rollback puts back
+// the txnid that was published before it (with the flag, N - 1). C keeps
+// the flag, which then picks the page the rollback wrote, without a
+// snapshot, until the next commit (rlmdb KNOWN_C_BUGS.md row 71).
 func (e *Env) Rollback(txnid uint64) error {
 	if e.isReadOnly() {
 		return syscall.EACCES
@@ -114,10 +134,13 @@ func (e *Env) Rollback(txnid uint64) error {
 		return format.CantRollback
 	}
 	// New readers take the previous snapshot from here on; then no reader
-	// may be left on txnid (see the file comment).
+	// may be left on txnid (see the file comment). A failure puts back what
+	// was published: txnid, or with MDB_PREVSNAPSHOT the previous one
+	// already.
+	published := e.lock.TxnID()
 	e.lock.SetTxnID(previous.TxnID)
 	if e.readerPins(txnid) {
-		e.lock.SetTxnID(txnid)
+		e.lock.SetTxnID(published)
 		return format.CantRollback
 	}
 	free := current.DBs[format.FreeDBI]
@@ -134,10 +157,14 @@ func (e *Env) Rollback(txnid uint64) error {
 	}
 	var buf [format.MetaSize]byte
 	if err := e.writeMetaPage(m, newest, &rolledBack, &current, &buf); err != nil {
-		e.lock.SetTxnID(txnid)
+		e.lock.SetTxnID(published)
 		return err
 	}
-	return nil
+	// With MDB_PREVSNAPSHOT the environment stepped back from txnid
+	// already, and now it is gone: the flag has done its work. End it as
+	// the first commit does (share the lock, report the newest meta page);
+	// C keeps it (row 71).
+	return e.endPrevSnapshot(previous.TxnID)
 }
 
 // readerPins reports whether a read transaction uses snapshot txnid: an

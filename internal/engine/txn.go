@@ -175,7 +175,7 @@ func (e *Env) BeginRead(t *Txn) error {
 		return err
 	}
 	t.slot = s
-	if err := t.takeSnapshot(); err != nil {
+	if err := t.takeSnapshot(false); err != nil {
 		t.Abort()
 		return err
 	}
@@ -211,13 +211,20 @@ func (e *Env) snapshotMeta(m *sys.DataMap, i int) (format.Meta, error) {
 }
 
 // takeSnapshot is the read-only branch of mdb_txn_renew0, through the
-// transaction's map.
-func (t *Txn) takeSnapshot() error {
+// transaction's map. writerHeld: the caller holds the lock region's writer
+// lock (a plain copy).
+func (t *Txn) takeSnapshot(writerHeld bool) error {
 	e := t.env
 	m := t.dmap
 	var txnid uint64
 	var meta format.Meta
 	var err error
+	if e.prevShared {
+		if meta, err = e.takePrevious(m, t.slot, writerHeld); err != nil {
+			return err
+		}
+		return t.setSnapshot(meta.TxnID, &meta)
+	}
 	if !e.lockFile {
 		if meta, err = e.noLockSnapshot(m, t.slot); err != nil {
 			return err
@@ -311,6 +318,55 @@ func (e *Env) noLockSnapshot(m *sys.DataMap, slot int) (format.Meta, error) {
 	}
 }
 
+// takePrevious is the snapshot of a read transaction of a read-only
+// environment with MDB_PREVSNAPSHOT that shares the environment with other
+// processes (Env.prevShared), through the transaction's map m, in reader
+// slot slot: the older meta page, as mdb_env_pick_meta picks it with the
+// flag. rlmdb's take_previous.
+//
+// The next commit rewrites that page, without the protection a reader slot
+// gives the page of mti_txnid, so it is copied holding the writer lock
+// (unless the caller holds it: writerHeld), as a plain copy snapshots the
+// meta pages (mdb_env_copyfd0). Holding it, nothing changes either meta
+// page or mti_txnid. The slot pins the snapshot's txnid, or mti_txnid if
+// that is older (after damage, or a lock file reset by an opener that
+// failed): every page of the older snapshot is in the newer one or on the
+// free list under a later txnid, which no writer reuses while a reader
+// pins this one. This is the one read path that waits for the writer lock
+// (and calls cgo where the lock does): it serves only this rare mode.
+//
+// C instead publishes the older snapshot's txnid in mti_txnid at the open,
+// and so moves every other process back a snapshot (rlmdb KNOWN_C_BUGS.md
+// row 68).
+func (e *Env) takePrevious(m *sys.DataMap, slot int, writerHeld bool) (format.Meta, error) {
+	if !writerHeld {
+		// Not lockWriter: its state belongs to the goroutine that holds
+		// writerMu, and readers do not take that. A closure per begin is
+		// fine in this mode.
+		err := e.lock.LockWriter(func() (uint64, error) {
+			meta, err := e.publishedMetaIn(m)
+			return meta.TxnID, err
+		})
+		if err != nil {
+			return format.Meta{}, err
+		}
+		// Same goroutine as LockWriter, so the unlock cannot fail.
+		defer func() { _ = e.lock.UnlockWriter() }()
+	}
+	var metas [2]format.Meta
+	var err error
+	for i := range metas {
+		if metas[i], err = e.snapshotMeta(m, i); err != nil {
+			return format.Meta{}, err
+		}
+	}
+	meta := metas[format.PickNewest(&metas)^1]
+	// Seen by every writer that locks the writer mutex after we unlock it
+	// (the slot's store is atomic, the unlock a release).
+	e.lock.SetSlotTxnID(slot, min(meta.TxnID, e.lock.TxnID()))
+	return meta, nil
+}
+
 // newerCommitOnFile reports whether the data file holds a commit newer
 // than snapshot txnid, whose meta page was copied into meta: that page
 // holds another one, or the other meta page a newer one. Only possible
@@ -338,7 +394,9 @@ func (e *Env) adoptNewestTxnIDPinned() error {
 // adoptNewestTxnID makes the newest meta page's txnid the in-process
 // committed txnid if it differs (without a lock file): a commit of another
 // process, or a rollback of another process (Env.Rollback), after which
-// the newest meta page is older than what this process knows. The caller
+// the newest meta page is older than what this process knows. While the
+// handle has MDB_PREVSNAPSHOT (it has the file to itself in the process)
+// it is the older meta page's (pickMetaIn), as in rlmdb. The caller
 // holds the in-memory region's writer lock, so no writer of this process
 // (of any handle of the file) rewrites a meta page meanwhile. rlmdb's
 // LocalShared::adopt_txnid.
@@ -426,7 +484,12 @@ func (t *Txn) Reset() {
 // reader slot. MDB_BAD_RSLOT if the slot was taken (e.g. cleared by a
 // reader check in another process); EINVAL if t is not a reset read
 // transaction.
-func (t *Txn) Renew() error {
+func (t *Txn) Renew() error { return t.renew(false) }
+
+// renew is Renew by a caller that holds the lock region's writer lock
+// (writerHeld: a plain copy, which snapshots the meta pages under it) or
+// not.
+func (t *Txn) renew(writerHeld bool) error {
 	if t.w != nil || t.state != txnReset || t.env.closed.Load() {
 		return syscall.EINVAL
 	}
@@ -444,7 +507,7 @@ func (t *Txn) Renew() error {
 	}
 	t.releaseMap()
 	t.dmap = m
-	if err := t.takeSnapshot(); err != nil {
+	if err := t.takeSnapshot(writerHeld); err != nil {
 		t.Abort()
 		return err
 	}

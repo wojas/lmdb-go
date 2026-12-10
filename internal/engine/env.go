@@ -19,7 +19,8 @@
 //     open the data file first (it must exist).
 //  4. Open the data file (O_RDWR|O_CREAT, or O_RDONLY; on Windows shared
 //     for reading and writing only, as C opens it).
-//  5. mdb_env_open2: read both meta pages with pread; an empty file is a
+//  5. mdb_env_open2: read both meta pages with pread and take the newer
+//     one, with MDB_PREVSNAPSHOT the older one; an empty file is a
 //     new environment whose meta pages are written at once, with the OS
 //     page size (1.0: or the one asked for) capped at the format's
 //     maximum. A 1.0 file using encryption or checksums is refused. The map
@@ -29,7 +30,32 @@
 //  6. Open the O_DSYNC descriptor for meta-page writes (me_mfd), by name as
 //     in C, so it is claimed like the data file.
 //  7. If we initialised the lock table, publish the current txnid and
-//     downgrade to a shared lock (mdb_env_share_locks).
+//     downgrade to a shared lock (mdb_env_share_locks). With
+//     MDB_PREVSNAPSHOT, publish the previous snapshot's txnid instead and
+//     keep the exclusive lock: a writer shares it at its first commit
+//     (endPrevSnapshot), a read-only environment keeps it until it is
+//     closed. A writer with the flag that did not get the exclusive lock
+//     fails with MDB_ENV_BUSY (step 3); a read-only environment that got
+//     a shared lock leaves the lock file alone and takes the previous
+//     snapshot in each read transaction (takePrevious), where C publishes
+//     it in the lock file every other process uses (rlmdb
+//     KNOWN_C_BUGS.md row 68).
+//
+// MDB_PREVSNAPSHOT (LMDB 1.0's flag; rlmdb eed4cb5, 9ce7815, eff18f3,
+// b629dcb) works for both formats: it is a per-process choice, and the
+// commit leaves what a writer on that snapshot leaves. The flag lasts
+// until the first commit that writes, also a prepared transaction's (or
+// a rollback, rollback.go); meanwhile pickMeta takes the older meta page,
+// so Info, Stat and SetMapSize report it, as C does. C 1.0's bugs around
+// it are not ported (rlmdb KNOWN_C_BUGS.md rows 67 to 71): its first
+// commit publishes the older txnid (endPrevSnapshot), a read-only handle
+// that shares the environment publishes the older txnid in the lock file
+// (takePrevious), a plain copy names the latest commit but stops at the
+// previous snapshot's end (copy.go, snapshotMetas), a handle that closes
+// holding the exclusive lock leaves the previous snapshot's txnid to the
+// processes that waited (teardown), and a rollback keeps the flag
+// (rollback.go). A NoLock handle with the flag has the data file to itself
+// in the process until its first commit (registry.go, shareRegistration).
 
 package engine
 
@@ -60,7 +86,9 @@ type Options struct {
 	// with EINVAL beyond it, rlmdb KNOWN_C_BUGS.md row 54).
 	MaxDBs uint32
 	// Flags are the MDB_* environment flags. Bits that are not 0.9
-	// environment flags fail with EINVAL (also 1.0's MDB_PREVSNAPSHOT).
+	// environment flags fail with EINVAL, but for 1.0's MDB_PREVSNAPSHOT,
+	// which works for both formats. With MDB_WRITEMAP and without
+	// MDB_RDONLY, Open fails with ENOTSUP on OpenBSD (sys.CheckWriteMap).
 	Flags uint32
 	// Format requests a data-file format (0: none). An existing file keeps
 	// its format; asking for the other is MDB_VERSION_MISMATCH. A new
@@ -128,6 +156,11 @@ type Env struct {
 	dirtyLimit atomic.Int64
 	maxReaders uint32
 	layout     *format.Layout
+	// prevShared: opened read-only with MDB_PREVSNAPSHOT next to other
+	// processes (a shared lock on the lock file): read transactions take
+	// the older meta page under the writer lock (takePrevious), and the
+	// lock file's mti_txnid is never touched (rlmdb KNOWN_C_BUGS.md row 68).
+	prevShared bool
 	nodeMax    int
 	maxKey     int
 	path       string
@@ -217,6 +250,7 @@ func Open(path string, opts Options) (env *Env, err error) {
 		mode = 0o644
 	}
 	readOnly := flags&format.ReadOnly != 0
+	prev := flags&format.PrevSnapshot != 0
 	if readOnly {
 		// Silently ignore WRITEMAP when we're only getting read access.
 		flags &^= format.WriteMap
@@ -235,8 +269,10 @@ func Open(path string, opts Options) (env *Env, err error) {
 	dataPath, lockPath := fileNames(path, noSubdir)
 
 	// With a lock file this refuses a second open before the lock file is
-	// touched (closing it would drop the first handle's record locks).
-	regKey, err := register(path, noSubdir, noLock)
+	// touched (closing it would drop the first handle's record locks). A
+	// NoLock handle with MDB_PREVSNAPSHOT claims the file for itself until
+	// its first commit, as a handle with a lock file does.
+	regKey, err := register(path, noSubdir, noLock && !prev)
 	if err != nil {
 		return nil, err
 	}
@@ -268,6 +304,10 @@ func Open(path string, opts Options) (env *Env, err error) {
 	if !readOnly && !noLock {
 		if e.lock, err = opts.OpenLock(lockPath, mode, maxReaders, false, f, &e.regKey); err != nil {
 			return nil, err
+		}
+		// A writer on the previous snapshot must be the only user.
+		if prev && e.lock != nil && !e.lock.IsExclusive() {
+			return nil, format.EnvBusy
 		}
 	}
 	if e.dataFile, err = sys.OpenEnvFile(dataPath, readOnly, mode); err != nil {
@@ -302,7 +342,7 @@ func Open(path string, opts Options) (env *Env, err error) {
 	}
 
 	// mdb_env_open2
-	meta, meta0, haveHeader, err := readHeader(e.dataFile, layout)
+	meta, meta0, haveHeader, err := readHeader(e.dataFile, layout, prev)
 	// Another NoLock handle of the process may be setting up the same new
 	// file (its size grows while the meta pages are written). Without a
 	// complete header, wait for that under the file's writer lock and read
@@ -319,7 +359,7 @@ func Open(path string, opts Options) (env *Env, err error) {
 				_ = setup.UnlockWriter()
 			}
 		}()
-		meta, meta0, haveHeader, err = readHeader(e.dataFile, layout)
+		meta, meta0, haveHeader, err = readHeader(e.dataFile, layout, prev)
 	}
 	if err != nil {
 		return nil, err
@@ -378,7 +418,7 @@ func Open(path string, opts Options) (env *Env, err error) {
 	e.layout = layout
 	err = e.extendForMap(mapSize, func() error {
 		return e.lock.LockWriter(func() (uint64, error) {
-			newest, _, ok, err := readHeader(e.dataFile, layout)
+			newest, _, ok, err := readHeader(e.dataFile, layout, false)
 			if err == nil && !ok {
 				err = format.Invalid
 			}
@@ -417,12 +457,22 @@ func Open(path string, opts Options) (env *Env, err error) {
 	e.nodeMax = layout.NodeMax(pageSize)
 	e.maxKey = layout.MaxKeySize(pageSize)
 
-	if e.lock.IsExclusive() {
-		newest, err := e.pickMeta()
+	e.prevShared = prev && e.lockFile && !e.lock.IsExclusive()
+	switch {
+	case !e.lock.IsExclusive():
+	case prev && e.lockFile:
+		// The previous snapshot is the current one for everyone until the
+		// first commit, and everyone is us: we keep the exclusive lock
+		// until then (a read-only environment until it is closed).
+		e.lock.SetTxnID(meta.TxnID)
+	default:
+		// The newest meta page, or with MDB_PREVSNAPSHOT (NoLock, or a
+		// read-only file system: the handle's own region) the older one.
+		cur, err := e.pickMeta()
 		if err != nil {
 			return nil, err
 		}
-		if err := e.lock.Downgrade(newest.TxnID); err != nil {
+		if err := e.lock.Downgrade(cur.TxnID); err != nil {
 			return nil, err
 		}
 	}
@@ -523,6 +573,10 @@ func (e *Env) teardown() {
 		if e.metaFile != nil {
 			e.metaFile.Close()
 		}
+		if e.lock != nil {
+			// It reads the data file.
+			e.publishNewestAtClose()
+		}
 		if e.dataFile != nil {
 			e.dataFile.Close()
 		}
@@ -616,8 +670,9 @@ func (e *Env) metaIDsIn(m *sys.DataMap, i int) (lastPgno, txnid uint64, ok bool)
 	return a, b, true
 }
 
-// pickMeta is mdb_env_pick_meta: the newer of the two meta pages, through
-// the current map.
+// pickMeta is mdb_env_pick_meta: the newer of the two meta pages, or
+// while the environment has MDB_PREVSNAPSHOT the older one, through the
+// current map.
 func (e *Env) pickMeta() (format.Meta, error) {
 	m, err := e.acquireMap()
 	if err != nil {
@@ -629,6 +684,35 @@ func (e *Env) pickMeta() (format.Meta, error) {
 
 // pickMetaIn is pickMeta through m, on which the caller holds a reference.
 func (e *Env) pickMetaIn(m *sys.DataMap) (format.Meta, error) {
+	return e.metaByIn(m, e.hasPrevSnapshot())
+}
+
+// newestMetaIn is the newer of the two meta pages through m, whatever the
+// environment's flags.
+func (e *Env) newestMetaIn(m *sys.DataMap) (format.Meta, error) {
+	return e.metaByIn(m, false)
+}
+
+// publishedMetaIn is the meta page, read through m, whose txnid belongs in
+// the lock file's mti_txnid, which the repair of a writer lock whose owner
+// died publishes (mdb_mutex_failed with mdb_env_pick_meta): the newer
+// one, or while this handle holds the environment for itself with
+// MDB_PREVSNAPSHOT the older one, which it published at the open. A
+// read-only handle with the flag that shares the environment publishes
+// the newer one, where C publishes the older one (rlmdb KNOWN_C_BUGS.md
+// row 68). rlmdb's published_meta.
+func (e *Env) publishedMetaIn(m *sys.DataMap) (format.Meta, error) {
+	if e.prevShared {
+		return e.newestMetaIn(m)
+	}
+	return e.pickMetaIn(m)
+}
+
+// metaByIn reads both meta pages through m and returns the newer one, or
+// with previous the older one: mdb_env_pick_meta's
+// metas[(metas[0].txnid < metas[1].txnid) ^ prev] (page 0 on a tie for
+// the newer, page 1 for the older).
+func (e *Env) metaByIn(m *sys.DataMap, previous bool) (format.Meta, error) {
 	var metas [2]format.Meta
 	var err error
 	if metas[0], err = e.readMetaIn(m, 0); err != nil {
@@ -637,7 +721,73 @@ func (e *Env) pickMetaIn(m *sys.DataMap) (format.Meta, error) {
 	if metas[1], err = e.readMetaIn(m, 1); err != nil {
 		return format.Meta{}, err
 	}
-	return metas[format.PickNewest(&metas)], nil
+	i := format.PickNewest(&metas)
+	if previous {
+		i ^= 1
+	}
+	return metas[i], nil
+}
+
+// hasPrevSnapshot reports whether the environment still has
+// MDB_PREVSNAPSHOT: until its first commit of a write transaction that
+// writes (or a rollback), read-only until it is closed.
+func (e *Env) hasPrevSnapshot() bool { return e.flags.Load()&format.PrevSnapshot != 0 }
+
+// endPrevSnapshot ends MDB_PREVSNAPSHOT after the first commit of a write
+// transaction (txnid, its meta page written and published; a plain
+// commit's or a prepared transaction's), the end of _mdb_txn_commit, or
+// after a rollback (Rollback, txnid the snapshot before the one rolled
+// back, which C does not end it for: rlmdb KNOWN_C_BUGS.md row 71): share
+// the lock file's lock (mdb_env_share_locks), letting other processes in,
+// and clear the flag. Without a lock file (NoLock), share the data file
+// with the process's other handles instead (shareRegistration). Nothing
+// without the flag. The caller holds the writer lock.
+//
+// C publishes the older meta page's txnid in mti_txnid here, as
+// mdb_env_share_locks picks the meta page before the flag is cleared: the
+// commit is then invisible to readers, and the next write transaction,
+// which begins from mti_txnid, overwrites it (rlmdb KNOWN_C_BUGS.md row
+// 67). This publishes the commit's txnid, as mdb_env_write_meta did a
+// moment before. rlmdb's end_prev_snapshot.
+func (e *Env) endPrevSnapshot(txnid uint64) error {
+	if !e.hasPrevSnapshot() {
+		return nil
+	}
+	if e.lockFile {
+		if e.lock.IsExclusive() {
+			// C fails the commit if this fails, and keeps the flag.
+			if err := e.lock.Downgrade(txnid); err != nil {
+				return err
+			}
+		}
+	} else {
+		shareRegistration(&e.regKey, e.mem)
+	}
+	for {
+		old := e.flags.Load()
+		if e.flags.CompareAndSwap(old, old&^format.PrevSnapshot) {
+			return nil
+		}
+	}
+}
+
+// publishNewestAtClose: a handle that still has MDB_PREVSNAPSHOT and the
+// lock file's exclusive lock (a read-only one, or a writer that did not
+// commit) published the previous snapshot's txnid in mti_txnid at the
+// open. A process that waited for the lock meanwhile gets a shared lock
+// once it is released and attaches to the table as it is, so the newest
+// meta page's txnid is published first, as the open of an exclusive
+// opener would. C leaves the previous snapshot's there: the waiting
+// process reads that snapshot, and its next commit overwrites the latest
+// one (rlmdb KNOWN_C_BUGS.md row 70, 9ce7815). The map is gone by now:
+// the meta pages are read with pread.
+func (e *Env) publishNewestAtClose() {
+	if !e.hasPrevSnapshot() || !e.lockFile || e.dataFile == nil || !e.lock.IsExclusive() {
+		return
+	}
+	if newest, _, ok, err := readHeader(e.dataFile, e.layout, false); err == nil && ok {
+		e.lock.SetTxnID(newest.TxnID)
+	}
 }
 
 // acquireMap returns the current data map with a reference taken.
@@ -736,7 +886,8 @@ type Info struct {
 	NumReaders uint32
 }
 
-// Stat is mdb_env_stat: the main DB of the newest snapshot.
+// Stat is mdb_env_stat: the main DB of the newest snapshot (the previous
+// one while the environment has MDB_PREVSNAPSHOT, as in C).
 func (e *Env) Stat() (Stat, error) {
 	m, err := e.pickMeta()
 	if err != nil {
@@ -745,7 +896,9 @@ func (e *Env) Stat() (Stat, error) {
 	return statOf(e.pageSize, &m.DBs[format.MainDBI]), nil
 }
 
-// Info is mdb_env_info.
+// Info is mdb_env_info. The last page and txnid are those of the newest
+// snapshot, or as in C of the previous one while the environment has
+// MDB_PREVSNAPSHOT.
 func (e *Env) Info() (Info, error) {
 	pin, err := e.pin()
 	if err != nil {
@@ -783,7 +936,8 @@ func (e *Env) Sync(force bool) error {
 	return nil
 }
 
-// Flags is mdb_env_get_flags.
+// Flags is mdb_env_get_flags. MDB_PREVSNAPSHOT is among them until the
+// first commit of a write transaction that writes (or a rollback).
 func (e *Env) Flags() uint32 { return e.flags.Load() & (format.Changeable | format.Changeless) }
 
 // SetFlags is mdb_env_set_flags: only MDB_NOSYNC, MDB_NOMETASYNC,
@@ -866,7 +1020,8 @@ func (e *Env) injectedMetaSyncError() error {
 }
 
 // SetMapSize is mdb_env_set_mapsize on an open environment: map the data
-// file with size bytes (0: the size in the newest meta page), raised to
+// file with size bytes (0: the size in the newest meta page, with
+// MDB_PREVSNAPSHOT the previous one's, as in C), raised to
 // cover all pages in use. The next commit persists it. Read transactions
 // may be live: they keep the map they began with. EINVAL while this
 // process has a write transaction, as in C. Also the way to adopt a larger
@@ -1113,9 +1268,10 @@ func checkV10Features(f *os.File, pageSize int, meta0Flags uint16) error {
 }
 
 // readHeader is mdb_env_read_header: read both meta pages with pread and
-// return the newer valid one and page 0's; ok is false for an empty file
-// (a new environment).
-func readHeader(f *os.File, l *format.Layout) (best, first format.Meta, ok bool, err error) {
+// return the newer valid one, or with previous (MDB_PREVSNAPSHOT) the
+// older one (page 0 on a tie either way, as C's prev argument), and page
+// 0's; ok is false for an empty file (a new environment).
+func readHeader(f *os.File, l *format.Layout, previous bool) (best, first format.Meta, ok bool, err error) {
 	size := l.MetaOffset() + format.MetaSize
 	buf := make([]byte, size)
 	var off int64
@@ -1134,10 +1290,11 @@ func readHeader(f *os.File, l *format.Layout) (best, first format.Meta, ok bool,
 		if err != nil {
 			return best, first, false, err
 		}
-		if i == 0 {
+		switch {
+		case i == 0:
 			first = m
 			best = m
-		} else if m.TxnID > best.TxnID {
+		case !previous && m.TxnID > best.TxnID, previous && m.TxnID < best.TxnID:
 			best = m
 		}
 		// As C: the second meta page is at the first one's page size.

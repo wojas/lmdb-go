@@ -3,6 +3,7 @@ package lmdb
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -241,9 +242,10 @@ func TestEnv_crossFormatSimultaneous(t *testing.T) {
 	}
 }
 
-// TestEnv_PrevSnapshot exercises the lmdb.PrevSnapshot open flag, which this
-// implementation does not implement (as rlmdb): Open rejects it with EINVAL
-// for both formats.
+// TestEnv_PrevSnapshot exercises the lmdb.PrevSnapshot open flag: the
+// previous snapshot is read. lmdb-go v2's test, for both formats here
+// (v2's 0.9 engine refuses the flag with EINVAL; rlmdb takes it for 0.9
+// environments too).
 func TestEnv_PrevSnapshot(t *testing.T) {
 	key := []byte("psnap-key")
 	put := func(env *Env, val string) error {
@@ -256,55 +258,50 @@ func TestEnv_PrevSnapshot(t *testing.T) {
 		})
 	}
 
-	t.Run("v10", func(t *testing.T) {
-		dir := t.TempDir()
-		env, err := testOpenVersioned(t, dir, V10)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := put(env, "first"); err != nil {
-			t.Fatal(err)
-		}
-		if err := put(env, "second"); err != nil {
-			t.Fatal(err)
-		}
-		if err := env.Close(); err != nil {
-			t.Fatal(err)
-		}
+	for _, v := range []Format{V10, V09} {
+		t.Run("v"+strings.ReplaceAll(v.String(), ".", ""), func(t *testing.T) {
+			dir := t.TempDir()
+			env, err := testOpenVersioned(t, dir, v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := put(env, "first"); err != nil {
+				t.Fatal(err)
+			}
+			if err := put(env, "second"); err != nil {
+				t.Fatal(err)
+			}
+			if err := env.Close(); err != nil {
+				t.Fatal(err)
+			}
 
-		// Not implemented, as in rlmdb: EINVAL for either format. (lmdb-go
-		// v2 checks that the 1.0 engine opens the previous snapshot.)
-		prev, err := NewEnv()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer prev.Close()
-		err = prev.Open(dir, testFlags(PrevSnapshot|Readonly), 0644)
-		if !errIsEINVAL(err) {
-			t.Errorf("expected EINVAL (PrevSnapshot is not implemented), got %v", err)
-		}
-	})
-
-	t.Run("v09rejects", func(t *testing.T) {
-		dir := t.TempDir()
-		env, err := testOpenVersioned(t, dir, V09)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := env.Close(); err != nil {
-			t.Fatal(err)
-		}
-
-		env2, err := NewEnv()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer env2.Close()
-		err = env2.Open(dir, testFlags(PrevSnapshot|Readonly), 0644)
-		if !errIsEINVAL(err) {
-			t.Errorf("expected EINVAL from the 0.9 engine, got %v", err)
-		}
-	})
+			prev, err := NewEnv()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer prev.Close()
+			if err := prev.Open(dir, testFlags(PrevSnapshot|Readonly), 0644); err != nil {
+				t.Fatal(err)
+			}
+			err = prev.View(func(txn *Txn) error {
+				db, err := txn.OpenRoot(0)
+				if err != nil {
+					return err
+				}
+				got, err := txn.Get(db, key)
+				if err != nil {
+					return err
+				}
+				if string(got) != "first" {
+					t.Errorf("previous snapshot has %q (want %q)", got, "first")
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 // TestVersion_Implementation checks the version this implementation

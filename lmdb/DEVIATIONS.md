@@ -76,9 +76,29 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   of lmdb-js's prerelease format (data version 2) is `ErrFormatUnsupported`.
   A valid magic with another unknown data version is `MDB_VERSION_MISMATCH`
   from `SniffFormat` and `Open` (as C's `mdb_env_read_header` and v2;
-  rlmdb's engine says `MDB_INVALID`). `PrevSnapshot` is not implemented
-  (rlmdb has no such feature): `Open` fails with `EINVAL` for either
-  format, where v2's 1.0 engine opens the previous snapshot.
+  rlmdb's engine says `MDB_INVALID`). `PrevSnapshot` works for both
+  formats (v2's 0.9 engine refuses it with `EINVAL`), as in rlmdb.
+* **`PrevSnapshot`** follows C 1.0 and v2's 1.0 engine (the previous
+  snapshot until the first commit that writes; a writer must be alone,
+  `EnvBusy` otherwise, and keeps other processes out until then), without
+  C 1.0's bugs (rlmdb rows 67 to 71): the first commit publishes its own
+  ID, where C publishes the previous snapshot's, so that its commit is
+  invisible and the next one overwrites it; a `Readonly` environment that
+  shares the environment with other processes leaves the lock file alone
+  (its read transactions take the previous snapshot holding the writer
+  lock for a moment), where C publishes the previous snapshot's ID for
+  every process, whose next commit then overwrites the latest one; a
+  plain copy (`Env.Copy`) is a copy of the previous snapshot, where C's
+  names the latest commit but stops at the previous snapshot's end; a
+  handle that is closed holding the exclusive lock publishes the latest
+  snapshot for the processes that waited, where C leaves them the
+  previous one; and `Rollback` of the newest commit (the ID `Info`
+  reports plus one) ends the flag, as the first commit does, where C
+  keeps it and then reads the page the rollback wrote, which holds no
+  snapshot. With `NoLock` the environment has the data file to itself in
+  the process until its first commit (other opens of it: `EBUSY`). The
+  prepared transaction's `Commit` ends the flag, not its `Prepare`, as in
+  C.
 * **Builds without cgo.** lmdb-go v1 did not build without cgo. Here only
   the writer and reader-table locks shared with other processes are libc
   objects (`internal/lockfile`). On Linux and the BSDs they are reached
@@ -433,5 +453,6 @@ unchanged except:
 
 lmdb-go v2's tests for the format API (`sniff_test.go`, `version_test.go`,
 `preopen_test.go`) run with `Open` through `testFlags`, and
-`TestEnv_PrevSnapshot` expects `EINVAL` for LMDB 1.0 as well. Tests of
+`TestEnv_PrevSnapshot` expects the previous snapshot for LMDB 0.9 as
+well (v2: `EINVAL`). Tests of
 what this package does differently are in `port_test.go`.

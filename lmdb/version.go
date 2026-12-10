@@ -32,10 +32,31 @@ const (
 	V10 Format = 10
 )
 
-// PrevSnapshot is the Env.Open flag of LMDB 1.0 (and lmdb-go v2) that opens
-// the environment with the previous snapshot rather than the latest one.
-// It is not implemented, as in rlmdb: Open fails with EINVAL for either
-// format.
+// PrevSnapshot opens the environment with the previous snapshot rather
+// than the latest one. This loses the latest transaction, but may help
+// work around some types of corruption. If opened with write access,
+// this must be the only process using the environment; the flag is
+// automatically reset after a write transaction is successfully
+// committed.
+//
+// It is LMDB 1.0's flag (and lmdb-go v2's), and works for environments of
+// both formats here (v2's 0.9 engine refuses it with EINVAL). In detail,
+// as rlmdb implements it: the flag lasts until the first write
+// transaction that changes something commits, also through Txn.Prepare
+// (the Commit, not the Prepare), or until a Rollback; then Flags no
+// longer reports it. A read-only environment keeps it until it is closed.
+// While it lasts, Info, Stat and SetMapSize use the previous snapshot,
+// and Info reports its ID, one less than the newest commit's: to roll the
+// newest commit back, pass that ID plus one to Rollback. Opened for
+// writing, Open fails with EnvBusy if another process has the environment
+// open, and other processes that open it wait until the first commit. A
+// read-only environment may share it: alone, it keeps the other processes
+// out until it is closed, as C does; next to them, its read transactions
+// take the previous snapshot holding the writer lock for a moment, and
+// leave the lock file as it is. With NoLock the environment has the data
+// file to itself in this process until the first commit (another Open of
+// it fails with EBUSY meanwhile). C 1.0's bugs around the flag are not
+// kept (DEVIATIONS.md).
 const PrevSnapshot = 0x2000000
 
 func (v Format) valid() bool { return v == V09 || v == V10 }

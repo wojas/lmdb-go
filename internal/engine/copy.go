@@ -10,7 +10,11 @@
 // the lock. Without a lock file the writers of this process are locked
 // out the same way (C locks nothing then). The result is byte for byte
 // what C's mdb_copy writes, except where a meta page on the file is newer
-// than the snapshot (snapshotMetas).
+// than the snapshot (snapshotMetas). With MDB_PREVSNAPSHOT the snapshot is
+// the previous one and the newer meta page is the latest commit's, so a
+// plain copy is a copy of the previous snapshot, as a compacting one is;
+// C's names the latest commit, cut off at the end of the previous
+// snapshot (rlmdb KNOWN_C_BUGS.md row 69).
 //
 // Compacting copy: only the pages the snapshot uses, renumbered from page
 // 2 in depth-first order (each page after the pages below it, so a tree's
@@ -140,7 +144,7 @@ func (e *Env) copyPlain(w io.Writer) error {
 			err = e.adoptNewestTxnIDPinned()
 		}
 		if err == nil {
-			err = txn.Renew()
+			err = txn.renew(true)
 		}
 		if err == nil && copySnapshotHook != nil {
 			copySnapshotHook()
@@ -195,7 +199,8 @@ func (e *Env) copyPlain(w io.Writer) error {
 // leaves such a page after a failed F_FULLFSYNC, rlmdb KNOWN_C_BUGS.md
 // row 41; C, rlmdb and this port when writing the old txnid back failed
 // too), or, without a lock file, a writer of another process that races
-// the copy.
+// the copy. With MDB_PREVSNAPSHOT it always is (the latest commit's, rlmdb
+// KNOWN_C_BUGS.md row 69): the copy is one of the previous snapshot.
 func (e *Env) snapshotMetas(metas []byte, txnid uint64) {
 	ps, base := e.pageSize, e.layout.MetaOffset()
 	id := func(i int) uint64 {

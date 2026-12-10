@@ -14,10 +14,12 @@
 //  5. write the tail of meta page txnid % 2 (from mm_mapsize on) through
 //     the O_DSYNC descriptor (unless MDB_NOSYNC/MDB_NOMETASYNC): only now
 //     does the new snapshot exist on disk;
-//  6. publish the txnid in the lock file, so new readers pick it up.
+//  6. publish the txnid in the lock file, so new readers pick it up;
+//  7. with MDB_PREVSNAPSHOT, share the exclusive lock and clear the flag
+//     (Env.endPrevSnapshot).
 //
 // Steps 1 to 4 are the prepare phase (prepare0, what mdb_txn_prepare
-// does), 5 and 6 the meta phase (writeMeta, what mdb_txn_commit of a
+// does), 5 to 7 the meta phase (writeMeta, what mdb_txn_commit of a
 // prepared transaction does); a plain commit runs both. Between them the
 // transaction keeps the writer lock, and the file holds what a commit
 // that stopped before its meta page write leaves: the new pages, which no
@@ -285,7 +287,9 @@ func (t *Txn) writeMeta() error {
 		return err
 	}
 	e.lock.SetTxnID(txnid)
-	return nil
+	// C reaches this after a plain commit's meta page write and after a
+	// prepared transaction's (prepared: in _mdb_txn_commit).
+	return e.endPrevSnapshot(txnid)
 }
 
 // writeMetaPage is mdb_env_write_meta for meta page toggle (0 or 1),
