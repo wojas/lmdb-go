@@ -8,6 +8,12 @@
 //
 // On Linux and FreeBSD 11+ (MDB_USE_POSIX_MUTEX with MDB_USE_ROBUST) the
 // locks are process-shared robust pthread_mutex_ts inside the lock file.
+// Android (GOOS=android builds the linux files too) has the same mutexes
+// but not robust ones: its C library, bionic, has none, and C turns
+// MDB_USE_ROBUST off there (mdb.c 0.9.37 line 297 tests ANDROID, which
+// Android's build systems define; 1.0 line 365 tests __ANDROID__), so a
+// writer that dies holding the mutex leaves it locked, as a macOS
+// semaphore does (rlmdb 47cc32a).
 // Going through libc keeps interoperation exact with C processes of the
 // same libc (glibc, musl, FreeBSD's libthr): the mutex protocol, the
 // robust-list handling that lets the kernel mark a dead owner's mutex, and
@@ -38,8 +44,8 @@ enum { lmdbgo_mutex_align = _Alignof(pthread_mutex_t) };
 static uint64_t lmdbgo_thread_id(void) { return (uint64_t)(uintptr_t)pthread_self(); }
 
 // mdb_env_setup_locks, exclusive opener: zero the mutex (mdb.c does, for
-// Solaris), then pthread_mutex_init with PTHREAD_PROCESS_SHARED and
-// PTHREAD_MUTEX_ROBUST.
+// Solaris), then pthread_mutex_init with PTHREAD_PROCESS_SHARED and, where
+// C has MDB_ROBUST_SUPPORTED (everywhere but Android), PTHREAD_MUTEX_ROBUST.
 static int lmdbgo_mutex_init(void *p) {
 	pthread_mutex_t *m = p;
 	pthread_mutexattr_t mattr;
@@ -48,14 +54,22 @@ static int lmdbgo_mutex_init(void *p) {
 	if ((rc = pthread_mutexattr_init(&mattr)) != 0)
 		return rc;
 	rc = pthread_mutexattr_setpshared(&mattr, PTHREAD_PROCESS_SHARED);
+#ifndef __ANDROID__
 	if (!rc) rc = pthread_mutexattr_setrobust(&mattr, PTHREAD_MUTEX_ROBUST);
+#endif
 	if (!rc) rc = pthread_mutex_init(m, &mattr);
 	pthread_mutexattr_destroy(&mattr);
 	return rc;
 }
 static int lmdbgo_mutex_lock(void *p) { return pthread_mutex_lock(p); }
 static int lmdbgo_mutex_unlock(void *p) { return pthread_mutex_unlock(p); }
+#ifdef __ANDROID__
+// Never called on Android: a mutex that is not robust never reports a dead
+// owner, and bionic has no pthread_mutex_consistent.
+static int lmdbgo_mutex_consistent(void *p) { (void)p; return EINVAL; }
+#else
 static int lmdbgo_mutex_consistent(void *p) { return pthread_mutex_consistent(p); }
+#endif
 */
 import "C"
 
@@ -70,7 +84,7 @@ const (
 	sharedLocksAvailable = true
 	// mutexSize is sizeof(pthread_mutex_t): MNAME_LEN of a Linux or
 	// FreeBSD lock file (glibc 40 bytes on x86-64, 48 on aarch64; musl 40;
-	// FreeBSD 8).
+	// bionic 40, 4-byte aligned; FreeBSD 8).
 	mutexSize = C.sizeof_pthread_mutex_t
 	// mutexAlign is alignof(pthread_mutex_t).
 	mutexAlign = C.lmdbgo_mutex_align
@@ -113,7 +127,8 @@ func createSysVLocks(*lockMap, uintptr, os.FileMode, *Layout) (*sharedLocks, err
 func attachSysVLocks(*lockMap, *Layout) (*sharedLocks, error) { return nil, syscall.ENOTSUP }
 
 // lock takes the lock, blocking (pthread_mutex_lock). lockOwnerDied is
-// EOWNERDEAD: the previous owner of the robust mutex died holding it.
+// EOWNERDEAD: the previous owner of the robust mutex died holding it
+// (never on Android, whose mutexes are not robust).
 func (s *sharedMutex) lock() (lockStatus, error) {
 	switch rc := C.lmdbgo_mutex_lock(s.p); rc {
 	case 0:

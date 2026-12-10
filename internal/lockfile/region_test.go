@@ -321,13 +321,21 @@ func (h *helper) kill() {
 	}
 }
 
+// robustMutexes: the pthread mutexes of this platform's lock files are
+// robust (C's MDB_ROBUST_SUPPORTED), everywhere but on Android, whose C
+// library has none (shared_cgo.go; rlmdb's ROBUST_SUPPORTED).
+const robustMutexes = runtime.GOOS != "android"
+
 // threadOwned reports whether the locks of layout l belong to the thread
 // that took them, and tell the next locker when that thread or its process
-// ended holding them: the robust mutexes of Linux and FreeBSD and
-// Windows's mutexes.
+// ended holding them: the robust mutexes of Linux, FreeBSD, illumos and
+// Solaris (not Android's mutexes, which are not robust) and Windows's
+// mutexes.
 func threadOwned(l *Layout) bool {
 	switch l.Objects {
-	case PthreadMutexes, MutexNames, MutexHash:
+	case PthreadMutexes:
+		return robustMutexes
+	case MutexNames, MutexHash:
 		return true
 	}
 	return false

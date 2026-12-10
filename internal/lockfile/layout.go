@@ -35,12 +35,12 @@
 //	                  DWORD thread id, at offset 12)
 //
 // MNAME_LEN is sizeof(pthread_mutex_t) with mutexes (glibc: 40 on x86-64,
-// 48 on aarch64; musl: 40; FreeBSD: 8), 32 with named semaphores (macOS,
-// and version 1 on the other BSDs) and Windows mutexes, whose names are
-// kept like the semaphores' (version 1: the names, version 2: the hash; no
-// mt2 in version 2), and sizeof(int) with SysV semaphores (version 2 on
-// OpenBSD, NetBSD and DragonFly). The numbers, which tests check against
-// C's layout_dump on each platform:
+// 48 on aarch64; musl: 40; Android: 40; FreeBSD: 8), 32 with named
+// semaphores (macOS, and version 1 on the other BSDs) and Windows mutexes,
+// whose names are kept like the semaphores' (version 1: the names, version
+// 2: the hash; no mt2 in version 2), and sizeof(int) with SysV semaphores
+// (version 2 on OpenBSD, NetBSD and DragonFly). The numbers, which tests
+// check against C's layout_dump on each platform:
 //
 //	                      macOS v1  macOS v2    glibc arm64 v1  v2          40-byte mutex v1  v2          Windows v1  v2
 //	mti_format            0x10001   0x28570002  0x10001         0x2cd82002  0x10001           0x2c2f6002  0x1         0x08138002
@@ -52,7 +52,11 @@
 // ("40-byte mutex": glibc x86-64 and musl on both architectures. Windows:
 // x86-64 with MSVC or MinGW-w64, which lay the structures out alike, and
 // arm64 by the same rules; readers take no pid locks there, MDB_PIDLOCK
-// 0, which shows in both versions' mti_format.)
+// 0, which shows in both versions' mti_format.) Android's mutex (bionic)
+// is 40 bytes too, but 4-byte aligned: version 1 is the 40-byte column,
+// version 2 has its reader mutex at 20 and mti_format 0x2c1e8002; the
+// mutexes are not robust there (shared_cgo.go). Computed from the C
+// declarations; no layout_dump has run on Android here.
 //
 // The BSDs follow C's selection there (mdb.c 0.9.37 lines 135-149, 1.0
 // lines 184-203). FreeBSD (11+) is Linux's case with an 8-byte
