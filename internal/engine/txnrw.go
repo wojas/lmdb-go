@@ -190,9 +190,19 @@ func (e *Env) beginWrite() (*Txn, error) {
 		// may not be the newest even when mti_txnid names its txnid.
 		last = e.lock.TxnID()
 		meta, err = e.readMetaIn(m, int(last&1))
-	} else {
-		meta, err = e.pickMetaIn(m)
+	} else if meta, err = e.pickMetaIn(m); err == nil {
+		// Named in the in-memory region, where mti_txnid would be, before
+		// this transaction reuses any page: another process may have
+		// committed since this process last did (NoLock leaves keeping
+		// processes apart to the caller), and a reader of ours that starts
+		// from the txnid it last saw must not copy a meta page holding a
+		// snapshot whose pages this transaction may reuse. After ordinary
+		// commits that page holds one of the two newest snapshots, whose
+		// pages every writer keeps; after a commit of another process that
+		// split its free pages and stopped between its two meta writes,
+		// it holds an older one (rlmdb 9a9aef5).
 		last = meta.TxnID
+		e.lock.SetTxnID(last)
 	}
 	if err != nil {
 		m.Release()

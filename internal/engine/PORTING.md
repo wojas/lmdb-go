@@ -272,8 +272,9 @@ counts of the API's hot paths are pinned by `lmdb/alloc_test.go`.
   NoLock still come from the newest meta page (C's mdb_env_pick_meta), so
   commits by another process (coordinated by the caller) are seen. Readers
   use the lock-file protocol with an in-process stand-in for mti_txnid
-  (the in-memory region's TxnID: set by this process's writers after the
-  meta write, and to the snapshot they began from before it), plus a
+  (the in-memory region's TxnID: set by this process's writers to the
+  file's newest snapshot at their begin, rlmdb 9a9aef5, to the snapshot
+  they began from before the meta write, and to their own after it), plus a
   catch-up with other processes' commits while no writer of this process
   holds the shared writer lock (TryLockWriter); a plain copy adopts the newest txnid under the
   writer lock before its transaction renews (noLockSnapshot; rlmdb's

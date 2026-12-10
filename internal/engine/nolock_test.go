@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 
@@ -325,6 +326,43 @@ func TestNoLockTornMeta(t *testing.T) {
 		check("after 15 more commits")
 		if string(v) != "3" {
 			t.Fatalf("the reader's value changed under it: %q", v)
+		}
+	})
+}
+
+// TestNoLockWriterNamesTheNewestSnapshot: without a lock file, a write
+// transaction names the file's newest snapshot in the in-memory region at
+// its begin, as mti_txnid would (rlmdb 9a9aef5), so a reader that begins
+// while it is open takes that snapshot, not the one this process last
+// saw. Another process's commit is made by hand: the newest snapshot
+// written again under the next txnid into the other meta page.
+func TestNoLockWriterNamesTheNewestSnapshot(t *testing.T) {
+	forFormats(t, func(t *testing.T, fm format.Format) {
+		env, dir := openTest(t, fm, Options{Flags: format.NoLock})
+		putKV(t, env, "k", "1")
+		putKV(t, env, "k", "2")
+		last := env.lock.TxnID()
+		meta, err := env.readMeta(int(last & 1))
+		must(t, err)
+		meta.TxnID = last + 1
+		var buf [format.MetaSize]byte
+		meta.Write(buf[:])
+		page := int((last + 1) & 1)
+		off := int64(page*env.pageSize + env.layout.MetaOffset())
+		writeBehind(t, env, filepath.Join(dir, "data.mdb"), buf[:], off)
+
+		w := beginW(t, env)
+		defer w.Abort()
+		if w.ID() != last+2 {
+			t.Fatalf("writer at %d, want %d", w.ID(), last+2)
+		}
+		r := beginR(t, env)
+		defer r.Abort()
+		if r.ID() != last+1 {
+			t.Errorf("reader begun during the write at %d, want the newest commit %d", r.ID(), last+1)
+		}
+		if v, err := r.Get(MainDBI, []byte("k")); err != nil || string(v) != "2" {
+			t.Errorf("reader: %q, %v", v, err)
 		}
 	})
 }
