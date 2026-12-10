@@ -59,6 +59,45 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
     (row 64); a read-only environment gets `EACCES` (C goes `MDB_PANIC`);
   * cursors of a prepared transaction are detached, not freed: their
     operations fail with `BadTxn`, `Close` works.
+* Incremental backups, LMDB 1.0's `mdb_env_incr_dump`, `mdb_env_incr_dumpfd`
+  and `mdb_env_incr_loadfd` (rlmdb's `Environment::incr_dump`,
+  `incr_dump_to_path` and `incr_load`), for LMDB 1.0 environments, in the
+  style of `Copy` and `CopyFD`: `Env.IncrDump(path string, txnid uintptr)
+  error`, `Env.IncrDumpFD(fd uintptr, txnid uintptr) error` and
+  `Env.IncrLoadFD(fd uintptr) error`, the txnid a `uintptr` as in
+  `Env.Rollback`. lmdb-go v1 and v2 have none of them. As in rlmdb's C API
+  (`rlmdb-capi/DETAILS.md`), an LMDB 0.9 environment gets `ENOTSUP`
+  (its pages record no txnid; no dump file is created), and a descriptor
+  that cannot be used gets the error of the first write or read (`EBADF`,
+  on Windows `ERROR_INVALID_HANDLE`): a dump with nothing to write
+  succeeds, as in C. Where this differs from C 1.0 (rlmdb's
+  `KNOWN_C_BUGS.md` rows 65, 66 and 72 to 74):
+  * the dump takes a page for a record only if its header names its own
+    position, with a txnid above the given one and at most the snapshot's
+    (overflow runs only if they end within the snapshot and the file), and
+    looks at every page position: C's walks from header to header through
+    free pages, so after a freed overflow run was partly reused it dumps
+    the old value's bytes as pages, steps over live pages or fails
+    (`EFAULT`, an endless loop; row 72). Elsewhere the dumps are C's bytes,
+    and C 1.0 loads this one's;
+  * the load writes each dump's meta pages after its data pages, each
+    step synced whatever `NoSync` says (C: the meta pages first, no sync;
+    row 65), so an interrupted load leaves the base's snapshot current;
+  * the load holds the writer lock, fails with `EBUSY` while a read
+    transaction pins a snapshot (of any process in the lock file; of any
+    `Env` of the file without one) or this `Env` has a write transaction,
+    holds this process's new transactions back until it is done, and
+    publishes the loaded snapshot in the lock file (C takes no lock and
+    leaves `mti_txnid` stale; row 65);
+  * the load reports malformed input: `EIO` for an input that ends inside
+    a page, the read error, `Corrupted` for an empty overflow run, a run
+    that starts at a meta page and a page past the map size of the
+    environment, its file and the dump (C stops quietly at a short header,
+    loops for ever inside a page, overruns its buffer, writes pages
+    anywhere; row 66);
+  * a short write of a meta page to the dump is continued (C takes it for
+    whole; row 73), and `IncrDump` does not set `NoSubdir` in the
+    environment's flags (C does, for good; row 74).
 
 ## Behaviour that differs
 

@@ -69,6 +69,13 @@ BSDs, build them with cgo). Read the API documentation with
   `mdb_env_rollback`, for both formats, as `Txn.Prepare` and
   `Env.Rollback` (an addition: lmdb-go v1 and v2 have no API for them; see
   [DEVIATIONS.md](lmdb/DEVIATIONS.md)).
+* **Incremental backups.** LMDB 1.0's `mdb_env_incr_dump`,
+  `mdb_env_incr_dumpfd` and `mdb_env_incr_loadfd`, for LMDB 1.0
+  environments, as `Env.IncrDump`, `Env.IncrDumpFD` and `Env.IncrLoadFD`
+  (an addition, in the style of `Copy` and `CopyFD`); the dumps are C
+  1.0's bytes (`mdb_dump -i`, `mdb_load -i` load them and make them), but
+  for the stale free pages C's dump takes for pages (see
+  [DEVIATIONS.md](lmdb/DEVIATIONS.md)).
 * **Sharing.** Go processes share environments with C LMDB 0.9 and 1.0 and
   with rlmdb: writers exclude each other, readers see each other in the
   reader table, and on Linux, FreeBSD and Windows, and on OpenBSD with
