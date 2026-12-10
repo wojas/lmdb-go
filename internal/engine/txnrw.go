@@ -239,7 +239,11 @@ func (e *Env) beginWrite() (*Txn, error) {
 	w.loose = w.loose[:0]
 	w.dirtyRoom = int(e.dirtyLimit.Load())
 	w.pghead, w.pglast = nil, 0
-	w.pgOldest = e.writer.pgOldest
+	// me_pgoldest never exceeds the snapshot (mdb_find_oldest returns at
+	// most txnid - 1); a larger one is from before an incremental load
+	// that made an older snapshot the current one, by another handle of a
+	// NoLock file (incr.go: the loading handle forgets its own).
+	w.pgOldest = min(e.writer.pgOldest, last)
 	w.pbufPad = e.writer.pbufPad
 	w.baseMain = meta.DBs[format.MainDBI]
 	w.hasBaseMain = true

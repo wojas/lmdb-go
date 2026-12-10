@@ -25,16 +25,18 @@ go mod edit -replace github.com/PowerDNS/lmdb-go=../lmdb-go
 The module declares Go 1.22; development and testing use Go 1.25 to 1.27.
 
 cgo is used only for the two locks LMDB shares between processes, the writer
-lock and the reader-table lock: libc pthread mutexes on Linux and FreeBSD,
-POSIX named semaphores on macOS, POSIX named or SysV semaphores on OpenBSD,
-NetBSD and DragonFly. Everything else is Go. On macOS, a cgo build (the
+lock and the reader-table lock: libc pthread mutexes on Linux, Android,
+FreeBSD, illumos and Solaris, POSIX named semaphores on macOS and iOS, POSIX
+named or SysV semaphores on OpenBSD, NetBSD and DragonFly. Everything else is
+Go. On macOS, a cgo build (the
 default) takes the semaphores through cgo, and a build without cgo calls them
 in libSystem directly, as `golang.org/x/sys/unix` does for system calls; both
 work fully, so cross-compiling to macOS needs no C toolchain. On Windows the
 locks are named kernel mutexes, as in C LMDB there, reached through
 `golang.org/x/sys/windows`: no cgo at all.
 
-On Linux and the BSDs the locks need cgo. Go turns cgo off when
+On Linux, Android, the BSDs, illumos and Solaris the locks need cgo. Go
+turns cgo off when
 cross-compiling or when it finds no C compiler; such a build (or one with
 `CGO_ENABLED=0`) compiles and runs, but opens only environments with the
 `NoLock` flag: `Env.Open` without it returns `ErrNoSharedLocking`, before it
@@ -55,7 +57,7 @@ running. Either:
 
 The packages are those of lmdb-go: `lmdb`, `lmdbscan`, `exp/lmdbsync`, and the
 commands in `cmd/` and `exp/cmd/` (they use the lock file: on Linux and the
-BSDs, build them with cgo). Read the API documentation with
+other systems above whose locks need cgo, build them with cgo). Read the API documentation with
 `go doc ./lmdb`; it is lmdb-go v1's, with notes where behaviour changed.
 
 ## Compatibility
@@ -76,12 +78,20 @@ BSDs, build them with cgo). Read the API documentation with
   `Env.EnableFeature`, `Env.ReadEnvironment`, ... (see
   [DEVIATIONS.md](lmdb/DEVIATIONS.md)). The one feature is
   `split-freelist`, which keeps a big delete from growing the file.
+* **Incremental backups.** LMDB 1.0's `mdb_env_incr_dump`,
+  `mdb_env_incr_dumpfd` and `mdb_env_incr_loadfd`, for LMDB 1.0
+  environments, as `Env.IncrDump`, `Env.IncrDumpFD` and `Env.IncrLoadFD`
+  (an addition, in the style of `Copy` and `CopyFD`); the dumps are C
+  1.0's bytes (`mdb_dump -i`, `mdb_load -i` load them and make them), but
+  for the stale free pages C's dump takes for pages (see
+  [DEVIATIONS.md](lmdb/DEVIATIONS.md)).
 * **Sharing.** Go processes share environments with C LMDB 0.9 and 1.0 and
   with rlmdb: writers exclude each other, readers see each other in the
   reader table, and on Linux, FreeBSD and Windows, and on OpenBSD with
   LMDB 1.0 lock files, a writer that dies holding the lock is recovered
-  from, as between C processes (by the same design with LMDB 1.0 lock
-  files on NetBSD and DragonFly).
+  from, as between C processes (by the same design on illumos and
+  Solaris, and with LMDB 1.0 lock files on NetBSD and DragonFly; not on
+  macOS and iOS, nor on Android, whose mutexes are not robust, as in C).
 * **Platforms.** Linux (glibc and musl; arm64 and x86-64) and macOS.
   Windows x86-64 (after rlmdb's Windows port; tested on Windows 10, also
   with `-race`, against C LMDB built with MinGW-w64; arm64 builds by the
@@ -98,10 +108,14 @@ BSDs, build them with cgo). Read the API documentation with
   own writes there (lmdb-go v1.9.4, with C 0.9.35, fails on OpenBSD for
   that reason). (The parts macOS's kernel can run, the SysV
   semaphore set of LMDB 1.0 lock files and NetBSD's semaphore names, run
-  in the lock-file tests on macOS.) 64-bit only: 32-bit builds
-  stop with a compile error; 64-bit big-endian targets build, and s390x
-  is tested under emulation (QEMU user mode), against C peers built for
-  it.
+  in the lock-file tests on macOS.) Android, illumos, Solaris and iOS
+  follow C's choices there and rlmdb's support for them (Android: plain
+  process-shared mutexes, as bionic has no robust ones; illumos and
+  Solaris: Linux's robust mutexes; iOS: macOS's semaphores); they are
+  compile-checked only, not run (see [PLAN.md](PLAN.md)). 64-bit only:
+  32-bit builds stop with a compile error; 64-bit big-endian targets
+  build, and s390x is tested under emulation (QEMU user mode), against C
+  peers built for it.
 * **`NoLock`** only removes the locking between processes. Within the
   process, write transactions are still serialised and pages that a live
   reader can see are never reused, also across several `NoLock` handles

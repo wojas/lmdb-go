@@ -108,6 +108,23 @@ func cmdFill(o *opts) int {
 	return 0
 }
 
+// fillInTxn puts the data set o.ds into dbi in the write transaction txn,
+// in index order (fill without its options; prepare uses it), as C's
+// fill_in_txn.
+func fillInTxn(txn *lmdb.Txn, dbi lmdb.DBI, o *opts) {
+	ds := &o.ds
+	vbuf := make([]byte, ds.maxValueSize())
+	kbuf := make([]byte, 0, 24)
+	for i := uint32(0); i < ds.count; i++ {
+		key := ds.key(i, kbuf[:0])
+		for d := uint32(0); d < ds.ndups(i); d++ {
+			if ds.present(i, d) {
+				putItem(txn, dbi, o, i, d, key, vbuf)
+			}
+		}
+	}
+}
+
 // ---- verify ----
 
 // mismatch reports a verify failure on stderr and returns exitMismatch.

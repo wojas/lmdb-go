@@ -52,8 +52,12 @@ var probeTargets = []probeTarget{
 	{"linux-amd64-gnu", mutex40, 8},
 	{"linux-arm64-musl", mutex40, 8},
 	{"linux-amd64-musl", mutex40, 8},
+	{"android-arm64", bionic, 8},
+	{"android-amd64", bionic, 8},
 	{"freebsd-amd64", freeBSD, 8},
 	{"freebsd-arm64", freeBSD, 8},
+	{"illumos-amd64", illumos, 8},
+	{"solaris-amd64", illumos, 8},
 	{"openbsd-amd64", semBSD, 4},
 	{"openbsd-arm64", semBSD, 4},
 	{"netbsd-amd64", netBSD, 8},
@@ -112,7 +116,7 @@ func compareProbe(vals []uint64, l *Layout, pt probeTarget) []string {
 		MutexNames:     probeWin32, MutexHash: probeWin32,
 	}[l.Objects]
 	tid, tidSize := uint64(16), uint64(8)
-	if pt.p.windowsMutexes {
+	if pt.p.windowsMutexes || pt.p.pthreadSize == 4 {
 		tid, tidSize = 12, 4
 	}
 	want := []uint64{

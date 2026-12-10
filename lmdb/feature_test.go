@@ -106,15 +106,6 @@ func formatWith(t *testing.T, setup int) Format {
 	return env.Format()
 }
 
-// wantOpErr checks that err is an *OpError for op with the code want.
-func wantOpErr(t *testing.T, err error, op string, want error) {
-	t.Helper()
-	var oe *OpError
-	if !errors.As(err, &oe) || oe.Op != op || oe.Errno != want {
-		t.Fatalf("%v, want %s: %v", err, op, want)
-	}
-}
-
 func TestFeatures_list(t *testing.T) {
 	list := Features()
 	if len(list) != 1 || list[0] != (FeatureInfo{Name: testFeature, Default: FeatureOff}) {

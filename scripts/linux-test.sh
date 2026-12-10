@@ -56,8 +56,13 @@
 # futexes (a mutex whose owner died is never marked EOWNERDEAD, in C too):
 # for the platforms it emulates (all but linux/amd64, which Rosetta runs)
 # the script sets LMDB_TEST_NO_ROBUST_MUTEX=1, and the tests of owner-death
-# recovery skip (rlmdb's INTEROP_NO_ROBUST_MUTEX). Set it by hand for a
-# linux/amd64 run through qemu-x86_64 (no Rosetta).
+# recovery skip (rlmdb's INTEROP_NO_ROBUST_MUTEX). QEMU's write(2) also
+# checks the whole buffer before writing, so one that runs past a mapping
+# fails with EFAULT having written nothing, where Linux writes up to the
+# fault: for the same platforms the script sets
+# LMDB_TEST_NO_PARTIAL_WRITE=1, which the test of C's incremental dump of
+# a freed overflow run reads (rlmdb's INTEROP_NO_PARTIAL_WRITE). Set both
+# by hand for a linux/amd64 run through qemu-x86_64 (no Rosetta).
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 image=${LINUX_TEST_IMAGE:-golang:1.25-bookworm}
@@ -66,12 +71,24 @@ case $memory in ""|0) memory= ;; esac
 tmpfs=${LINUX_TEST_TMPFS-${memory:-4g}}
 case $tmpfs in ""|0) tmpfs_mount= ;; *) tmpfs_mount="--tmpfs /tmp:exec,size=$tmpfs" ;; esac
 platform=${LINUX_TEST_PLATFORM:+--platform $LINUX_TEST_PLATFORM}
-# No Docker Desktop credential helper here: scratch config, Lima socket.
+# The docker commands run with a scratch config: a credential helper named
+# in the user's config (Docker Desktop's) may not be installed. That config
+# also names the current context (Colima's, Lima's), so the daemon's
+# address is taken from it first, unless DOCKER_HOST already says; Lima's
+# and Colima's sockets are the fallbacks (rlmdb 719bdf0).
+if [ -z "${DOCKER_HOST:-}" ]; then
+  host=$(docker context inspect --format '{{(index .Endpoints "docker").Host}}' 2>/dev/null || true)
+  case $host in
+    unix://*|tcp://*|ssh://*|npipe://*) export DOCKER_HOST=$host ;;
+  esac
+fi
 export DOCKER_CONFIG=${DOCKER_CONFIG:-/tmp/lmdb-go-dockercfg}
 mkdir -p "$DOCKER_CONFIG"
 [ -f "$DOCKER_CONFIG/config.json" ] || echo '{}' > "$DOCKER_CONFIG/config.json"
-if [ -z "${DOCKER_HOST:-}" ] && [ -S "$HOME/.lima/docker/sock/docker.sock" ]; then
-  export DOCKER_HOST="unix://$HOME/.lima/docker/sock/docker.sock"
+if [ -z "${DOCKER_HOST:-}" ]; then
+  for sock in "$HOME/.lima/docker/sock/docker.sock" "$HOME/.colima/default/docker.sock"; do
+    if [ -S "$sock" ]; then export DOCKER_HOST="unix://$sock"; break; fi
+  done
 fi
 if [ $# -eq 0 ]; then set -- go test ./...; fi
 cpus=${LINUX_TEST_CPUS-8}
@@ -184,16 +201,32 @@ if git_common=$(cd "$repo" && git rev-parse --git-common-dir 2>/dev/null); then
   case $git_common/ in "$repo"/*) ;; *) git_mount=$git_common ;; esac
 fi
 no_robust=${LMDB_TEST_NO_ROBUST_MUTEX:-}
+no_partial=${LMDB_TEST_NO_PARTIAL_WRITE:-}
 if [ -n "${LINUX_TEST_PLATFORM:-}" ]; then
   binfmt_ensure "$LINUX_TEST_PLATFORM"
   case ${LINUX_TEST_PLATFORM#*/} in
     amd64 | arm64) ;;
-    *) no_robust=1 ;;
+    *) no_robust=1 no_partial=1 ;;
   esac
 fi
+# A checkout (or RLMDB_DIR) the Docker VM does not share, a directory
+# outside its mounts, arrives as an empty directory: say so instead of
+# failing obscurely (rlmdb 719bdf0).
+set -- sh -c 'if ! [ -e /work/go.mod ]; then
+    echo "linux-test.sh: the checkout is not visible in the container (/work is empty):" \
+      "the Docker VM does not share its directory; run from a directory the VM mounts" >&2
+    exit 2
+  fi
+  if [ -n "$0" ] && ! [ -e /rlmdb/Cargo.toml ]; then
+    echo "linux-test.sh: RLMDB_DIR is not visible in the container (/rlmdb is empty):" \
+      "the Docker VM does not share its directory" >&2
+    exit 2
+  fi
+  exec "$@"' "${RLMDB_DIR:-}" "$@"
 if [ -n "$memory" ]; then set -- sh -c "$memory_run" "$memory" "$@"; fi
 # shellcheck disable=SC2086
-exec docker run --rm -i $platform \
+# Tests crash children on purpose; no core files in the checkout.
+exec docker run --rm -i --ulimit core=0 $platform \
   ${memory:+--memory=$memory --memory-swap=$memory} \
   ${cpus:+--cpus=$cpus -e GOMAXPROCS=$cpus} \
   $tmpfs_mount \
@@ -205,5 +238,6 @@ exec docker run --rm -i $platform \
   -v lmdb-go-modcache:/go/pkg/mod \
   -e GOFLAGS="${GOFLAGS:-}" \
   ${no_robust:+-e LMDB_TEST_NO_ROBUST_MUTEX=1} \
+  ${no_partial:+-e LMDB_TEST_NO_PARTIAL_WRITE=1} \
   -w /work \
   "$image" "$@"

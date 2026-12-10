@@ -218,8 +218,8 @@ func (txn *Txn) runOp(fn TxnOp) error {
 // A write transaction committed on another OS thread than the one that
 // began it is committed, but Commit returns an error wrapping
 // ErrTxnWrongThread (and syscall.EPERM, on Windows ERROR_NOT_OWNER) on
-// Linux, FreeBSD and Windows, whose writer mutex stays with the thread that
-// began the transaction until that thread exits.
+// Linux, FreeBSD, illumos, Solaris and Windows, whose writer mutex stays
+// with the thread that began the transaction until that thread exits.
 //
 // See mdb_txn_commit.
 func (txn *Txn) Commit() error {
@@ -265,8 +265,8 @@ func (txn *Txn) commit() error {
 //
 // Abort reports no error, as mdb_txn_abort: a write transaction aborted on
 // another OS thread than the one that began it is aborted, and on Linux,
-// FreeBSD and Windows its writer mutex stays with the beginning thread
-// until that thread exits (see ErrTxnWrongThread).
+// FreeBSD, illumos, Solaris and Windows its writer mutex stays with the
+// beginning thread until that thread exits (see ErrTxnWrongThread).
 //
 // See mdb_txn_abort.
 func (txn *Txn) Abort() {

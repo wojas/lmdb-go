@@ -149,14 +149,6 @@ func deletePrepared(t *testing.T, env *Env, from, count uint32) (uint64, uint64)
 	return openID, id
 }
 
-// lastTxnID is the environment's last committed txnid.
-func lastTxnID(t *testing.T, env *Env) uint64 {
-	t.Helper()
-	info, err := env.Info()
-	must(t, err)
-	return info.LastTxnID
-}
-
 // freeRecord is a free DB record: its key and page numbers, as stored
 // (descending).
 type freeRecord struct {

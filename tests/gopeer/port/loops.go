@@ -6,6 +6,8 @@
 //	hold-reader  pins a snapshot (a read transaction) for a while: MVCC test.
 //	hold-env     keeps the environment open without a read transaction.
 //	hold-writer  holds the writer lock: an open write transaction.
+//	prepare      holds a transaction between the two phases of LMDB 1.0's
+//	             two-phase commit; rollback takes a commit back.
 //	writer-loop  commits many small random write transactions.
 //	reader-loop  repeatedly opens read transactions and checks invariants
 //	             that every committed state of writer-loop satisfies.
@@ -135,6 +137,63 @@ func cmdHoldWriter(o *opts) int {
 	o.wait(start, secs)
 	printf("released txnid=%d held=%.3f\n", txn.ID(), nowSeconds()-start)
 	abortWrite(txn)
+	env.Close()
+	return 0
+}
+
+// ---- prepare, rollback (two-phase commit) ----
+
+// cmdPrepare puts the data set into <db> in one write transaction, prepares
+// it (mdb_txn_prepare: its pages are written, the meta page is not), prints
+// READY and waits like hold-writer; then commits it, or with --abort aborts
+// it. A test kills this process between the phases. LMDB 0.9 has no
+// two-phase commit: on cgo the command is not implemented (exit 4), as for
+// cpeer.
+func cmdPrepare(o *opts) int {
+	if !hasTwoPhase {
+		die(exitNotImplemented, "NOT-IMPLEMENTED prepare: %s has no two-phase commit (LMDB 0.9)", implName())
+	}
+	secs := parseSeconds(o.posArg(1))
+	parseDatasetArgs(o, 2)
+	env := openEnv(o, 0)
+	txn := beginWrite(env)
+	dbi, err := openDB(txn, o.ds.db, o.ds.dbflags|lmdb.Create)
+	check(err, "mdb_dbi_open")
+	fillInTxn(txn, dbi, o)
+	id := txn.ID()
+	check(prepareTxn(txn), "mdb_txn_prepare")
+	start := nowSeconds()
+	printf("READY txnid=%d pid=%d\n", id, os.Getpid())
+	o.wait(start, secs)
+	if o.abortTxn {
+		abortWrite(txn)
+		printf("aborted txnid=%d\n", id)
+	} else {
+		commitWrite(txn)
+		printf("committed txnid=%d\n", id)
+	}
+	env.Close()
+	return 0
+}
+
+// cmdRollback rolls back (mdb_env_rollback) the transaction <txnid>, or
+// with "last" the last committed one (me_last_txnid of mdb_env_info).
+// Not implemented on cgo, as prepare.
+func cmdRollback(o *opts) int {
+	if !hasTwoPhase {
+		die(exitNotImplemented, "NOT-IMPLEMENTED rollback: %s has no two-phase commit (LMDB 0.9)", implName())
+	}
+	env := openEnv(o, 0)
+	var id uint64
+	if o.pos[1] == "last" {
+		info, err := env.Info()
+		check(err, "mdb_env_info")
+		id = uint64(info.LastTxnID)
+	} else {
+		id = parseU64(o.posArg(1), "txnid")
+	}
+	check(rollbackEnv(env, id), "mdb_env_rollback")
+	printf("rolled-back txnid=%d\n", id)
 	env.Close()
 	return 0
 }

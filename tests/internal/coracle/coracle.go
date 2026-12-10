@@ -26,19 +26,21 @@ func Exe(name string) string {
 
 // InteropBin returns the directory of rlmdb's interop build under the rlmdb
 // checkout rlmdbDir (its repository root, the Cargo workspace):
-// target/release/build/rlmdb-interop-*/out/bin, or with cargo 1.100's
-// build directory target/release/build/rlmdb-interop/*/out/bin (rlmdb
-// 9ffe9abd). Cargo keeps one such directory per build configuration; of
-// those that hold the program want, the one where it is newest wins. ""
-// if there is none.
+// target/release/build/rlmdb-interop-<hash>/out/bin, or with cargo 1.100's
+// build directory target/release/build/rlmdb-interop/<hash>/out/bin (rlmdb
+// a39bd24). Cargo keeps one such directory per build configuration; of
+// those that hold the program want, the one where it is newest wins. "" if
+// there is none.
 func InteropBin(rlmdbDir, want string) string {
 	if rlmdbDir == "" {
 		return ""
 	}
 	build := filepath.Join(rlmdbDir, "target", "release", "build")
-	dirs, _ := filepath.Glob(filepath.Join(build, "rlmdb-interop-*", "out", "bin"))
-	newer, _ := filepath.Glob(filepath.Join(build, "rlmdb-interop", "*", "out", "bin"))
-	dirs = append(dirs, newer...)
+	var dirs []string
+	for _, unit := range []string{"rlmdb-interop-*", filepath.Join("rlmdb-interop", "*")} {
+		d, _ := filepath.Glob(filepath.Join(build, unit, "out", "bin"))
+		dirs = append(dirs, d...)
+	}
 	best, bestTime := "", int64(0)
 	for _, d := range dirs {
 		fi, err := os.Stat(filepath.Join(d, Exe(want)))

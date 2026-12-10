@@ -2,7 +2,9 @@
 # Build the C oracles of tests/engine for this platform: rlmdb's writeops
 # (the write-differential script runner) and cpeer (the interop peer, for
 # its check-freelist and fill), and the C tools mdb_dump, mdb_copy and
-# mdb_stat, each against C LMDB 0.9 and C LMDB 1.0 (names *10), as rlmdb's
+# mdb_stat, each against C LMDB 0.9 and C LMDB 1.0 (names *10; for 1.0
+# also mdb_load10 and mdb_drop10, which 1.0's incremental backups are
+# tested with), as rlmdb's
 # interop/build.rs builds them, plus writeops10_ndebug (writeops against a
 # 1.0 library built with -DNDEBUG, for the one test on which C 1.0's
 # assertions abort: rlmdb KNOWN_C_BUGS.md row 37). The C sources are the ones
@@ -63,7 +65,8 @@ lib10="$l10/mdb.c $l10/midl.c $l10/module.c"
 $cc $cflags -I"$l10" -o "$out/writeops10" "$writeops" $lib10 -ldl
 # shellcheck disable=SC2086
 $cc $cflags -I"$l10" -I"$peer" -o "$out/cpeer10" $peer_srcs $lib10 -ldl
-for t in mdb_dump mdb_copy mdb_stat; do
+# mdb_load and mdb_drop (1.0 only) for the incremental-backup tests.
+for t in mdb_dump mdb_copy mdb_stat mdb_load mdb_drop; do
   # shellcheck disable=SC2086
   $cc $cflags -I"$l10" -o "$out/${t}10" "$l10/$t.c" $lib10 -ldl
 done

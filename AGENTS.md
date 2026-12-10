@@ -27,9 +27,10 @@ messages) until that is established.
   * `KNOWN_C_BUGS.md`: C bugs rlmdb does not port (and the few it does).
     The Go port follows rlmdb's decisions, row by row.
   * `DUAL_FORMAT.md`: the LMDB 1.0 data file and lock file.
-  * `rlmdb-capi/README.md`: C API argument checks, error codes, deviations.
-    lmdb-go is a thin binding of the C API, so this is the closest model
-    for how the Go API must behave.
+  * `rlmdb-capi/README.md` (a user guide) and `rlmdb-capi/DETAILS.md`: C
+    API argument checks, error codes, deviations. lmdb-go is a thin
+    binding of the C API, so this is the closest model for how the Go API
+    must behave.
   * `AGENTS.md`: rlmdb's rules. Its sections 1 (binary compatibility),
     2 (do not port C bugs, track them) and 8 (C is the oracle) apply here
     unchanged; translate "Rust" to "Go".
@@ -65,24 +66,30 @@ messages) until that is established.
 ## Hard rules
 
 1. **cgo only for the shared locks.** The writer and reader-table locks
-   are libc objects (Linux, FreeBSD: process-shared robust
-   `pthread_mutex_t`s inside the lock file; macOS: POSIX named semaphores;
-   OpenBSD, NetBSD, DragonFly: POSIX named semaphores for 0.9 lock files,
-   a SysV semaphore set for 1.0 ones), taken and released through libc,
-   which keeps interop exact on glibc, musl, macOS and the BSDs. They
+   are libc objects (Linux, FreeBSD, illumos, Solaris: process-shared
+   robust `pthread_mutex_t`s inside the lock file, on Android the same
+   mutexes without robustness, as C there; macOS and iOS: POSIX named
+   semaphores; OpenBSD, NetBSD, DragonFly: POSIX named semaphores for 0.9
+   lock files, a SysV semaphore set for 1.0 ones), taken and released
+   through libc, which keeps interop exact on glibc, musl, bionic, macOS,
+   the BSDs, illumos and Solaris. They
    live in `internal/lockfile`, selected by the standard `cgo` build
    constraint only (no extra build tags):
-   * Linux and FreeBSD: cgo, in one small file pair (`shared_cgo.go` /
-     `shared_nocgo.go`: `//go:build (linux || freebsd) && cgo` / `!cgo`).
+   * Linux, FreeBSD, illumos and Solaris (and Android, which builds the
+     linux files; the `solaris` constraint covers illumos): cgo, in one
+     small file pair (`shared_cgo.go` / `shared_nocgo.go`:
+     `//go:build (linux || freebsd || solaris) && cgo` / `!cgo`; Android's
+     difference is C's `#ifdef __ANDROID__` inside it).
      The size of `pthread_mutex_t` (which moves the reader table) comes
      from cgo, not from a table. Built with `CGO_ENABLED=0`, the library
      compiles and works with `NoLock` (C's `MDB_NOLOCK`: no lock file at
      all); `Env.Open` without `NoLock` returns a clear error saying that
-     shared locking on Linux and the BSDs needs a cgo build.
+     shared locking on these systems and the BSDs needs a cgo build.
    * OpenBSD, NetBSD, DragonFly: cgo for the named semaphores (`sem.go`,
      `sem_cgo.go`) and the SysV set (`sysv.go`, `sysv_cgo.go`); without
      cgo, `NoLock` only (`shared_nocgo.go`), as on Linux.
-   * macOS: `sem.go` on one small set of semaphore calls with two
+   * macOS (and iOS, which builds the darwin files): `sem.go` on one
+     small set of semaphore calls with two
      implementations, cgo in a cgo build (`sem_cgo.go`, the
      default) and libSystem stubs in a build without cgo
      (`sem_libsystem_darwin.go` and its `.s` trampolines: the
@@ -230,6 +237,12 @@ messages) until that is established.
   for DragonFly; see its header), with `RLMDB_DIR` also the C oracles,
   and checks the lock-file layouts against C's. Run it when a change
   touches the lock files, `internal/sys` or build constraints.
+* Android, illumos, Solaris and iOS are compile-checked only (owner):
+  `go vet ./...` without cgo for `android/arm64`, `illumos/amd64` and
+  `solaris/amd64`, and with cgo against Xcode's iOS SDKs for `ios/arm64`
+  and `ios/amd64` (PLAN.md "Android, illumos, Solaris, iOS"). Run them
+  when a change touches the lock files, `internal/sys` or build
+  constraints.
 * Environments for tests and benchmarks live on local file systems only:
   `$TMPDIR` / `t.TempDir()` on macOS, `/tmp` (tmpfs) in the container.
   Never on bind mounts.

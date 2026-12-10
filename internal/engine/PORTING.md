@@ -21,8 +21,10 @@ repository root the Cargo workspace and vendored the C sources in
 `rust/` tree is `5a2ebd2` of the restructured history. The "Sync with
 rlmdb" sections below list what happened to each commit since; rlmdb's
 BSD commits up to `3df6995` are the BSD port's (branch `stage7-bsd`).
-rlmdb's two-phase commit (`328d805`, `49dc0d6`) was ported ahead of
-`bd52132` ("Two-phase commit" below).
+rlmdb's two-phase commit (`328d805`, `49dc0d6`; "Two-phase commit"
+below) and LMDB 1.0's incremental backups (rlmdb's branch
+`t3/incr-dump`, merged in `d7ffad5`; "Incremental backups" below) were
+ported on their own branches before the rest of the sync to `bd52132`.
 
 ## File map
 
@@ -55,6 +57,7 @@ rlmdb's two-phase commit (`328d805`, `49dc0d6`) was ported ahead of
 | `nested.go` | `core/nested.rs` | done |
 | `spill.go` | `core/spill.rs` | done |
 | `copy.go` | `core/copy.rs` | done, byte-identical to mdb_copy (-c) |
+| `incr.go` | `core/incr.rs` | done: LMDB 1.0's incremental backups (`Env.IncrDump`, `IncrDumpFD`, `IncrDumpTo`, `IncrLoadFD`, `IncrLoadFrom`), the dumps byte-identical to `mdb_dump -i` where C's walk reads no stale page |
 | `audit.go` | `core/audit.rs` | done (exported for tests: `Env.Audit`) |
 
 ## Tests
@@ -94,6 +97,14 @@ rlmdb's two-phase commit (`328d805`, `49dc0d6`) was ported ahead of
 * Linux: `scripts/build-c-writeops.sh <rlmdb root> <out dir>` builds the
   oracles from rlmdb's vendored C sources in the container (glibc and
   musl/Alpine), see its header for the command.
+* Incremental backups: `internal/engine/incr_test.go` (rlmdb
+  `tests/incr_dump.rs`, and the load's exclusivity in Go's form),
+  `lmdb/incr_test.go` (the API through files, pipes and descriptors),
+  `tests/engine/incr10_test.go` (rlmdb `interop/tests/incr10.rs`: dumps
+  byte for byte against `mdb_dump10 -i`, chains loaded by `mdb_load10 -i`
+  and by the engine, C's walk over stale pages) and
+  `tests/lockfile/incr10_test.go` (the load next to C 1.0 readers, holders
+  and writers).
 
 ## Design decisions (Go vs Rust)
 
@@ -522,6 +533,50 @@ counts of the API's hot paths are pinned by `lmdb/alloc_test.go`.
   (`tests/lockfile` `TestSplitFreelistFilesAsRlmdb`, against rlmdb's
   `mdb_drop` with `RLMDB_FEATURES`; C audits them); rlmdb's
   `split_freelist.rs` is ported to `splitfreelist_test.go`.
+* Rows 65, 66 and 72 to 74 (incremental backups, rlmdb's `t3/incr-dump`),
+  as rlmdb: the dump's records are pages whose header names their own
+  position with a txnid in the range (row 72, not C's walk from header
+  to header), every record written whole (row 73), the flags left alone
+  (row 74); the load holds each dump's meta pages back until its data
+  pages are written and synced (row 65), checks its input (row 66), holds
+  the writer lock, refuses with `EBUSY` while a reader pins a snapshot or
+  this handle has a write transaction, and publishes the loaded snapshot.
+  Where the Go form differs from rlmdb's (`incr.go`):
+  * rlmdb keeps this process's transactions out with its map's lock and,
+    without a lock file, its in-memory reader table's lock, which every
+    begin takes. Go's readers take no lock, so the load closes a gate
+    (`loadGate`) that a reader consults after it published its txnid in
+    its slot, and then checks the reader table: with sequentially
+    consistent atomics one sees the other (the pattern of ITS#7970), and
+    the reader waits or the load fails with `EBUSY`. A reset read
+    transaction of another handle of a NoLock file does not fail the load
+    (rlmdb: `EBUSY`, since its renewal takes no lock there): here it waits
+    at `Renew` and reads the loaded snapshot, as a reset transaction of the
+    loading handle does in both. `Env.Info` and `Env.Stat` during a load
+    are not held back (rlmdb's wait on the map): they read the meta pages
+    as a commit leaves them meanwhile, as C's do during a commit.
+  * A read-only environment on a read-only file system (no lock file,
+    not NoLock) takes its in-memory writer lock like a NoLock one: its load
+    fails at the first write (`EBADF`), an empty one succeeds (rlmdb:
+    `EBUSY` for both).
+  * The end of the input inside a page is `EIO` (rlmdb:
+    `io::ErrorKind::UnexpectedEof`, `EIO` to C callers).
+  * `MDB_PREVSNAPSHOT`: the load ends the flag as a commit does once it
+    wrote meta pages (`d846177`'s `end_prev_snapshot`: `publishLoaded`
+    calls `endPrevSnapshot`); an empty or cut load leaves it. The dump of
+    a handle with the flag is one of the previous snapshot: its bound is
+    the snapshot `beginWithMetaPages` picks, as a read transaction does.
+  * Found here, not in rlmdb: a write transaction bounds the cached
+    `me_pgoldest` by the snapshot it begins from (`beginWrite`). The
+    loading handle forgets its own (`pgOldest = 0`, as rlmdb), but under
+    NoLock another handle of the file kept the value it had seen before
+    a load that made an older snapshot current (a full dump of another
+    environment loaded onto a longer history), took free-list records of
+    the loaded history for reusable while a reader held the loaded
+    snapshot, and overwrote its pages
+    (`TestIncrLoadOfAnOlderHistoryKeepsReadersSafe`). mdb_find_oldest
+    never returns more than the snapshot, so the bound changes nothing
+    else. To be reported to rlmdb.
 * Every KNOWN_C_BUGS.md decision of rlmdb is kept as rlmdb implements it
   (the differential test exercises the cursor-state ones with rlmdb's
   repairs of C's side).
@@ -680,10 +735,12 @@ libraries (`librlmdb` and two `liblmdb` stand-ins) and ship LMDB 1.0's
 
 Branch `t3/rlmdb-bd52132-sync` and the branches merged into it, oldest
 first (merge commits left out), with the same meaning of "already there"
-and "ported". Three parts were ported on their own branches: the lock
-files and platforms ("lock-file branch"), the incremental backups
-("incremental branch") and the interop peer's and the write
-differential's two-phase steps ("gopeer branch"); their rows say so.
+and "ported". Three parts were ported on their own branches, merged into
+this one: the lock files and platforms ("lock-file branch": "Platforms"
+below), the incremental backups ("incremental branch": "Incremental
+backups" below) and the interop peer's and the write differential's
+two-phase steps ("gopeer branch": "tests, interop, CI" below); their rows
+say so.
 
 | rlmdb | what | here |
 |---|---|---|
@@ -701,7 +758,7 @@ differential's two-phase steps ("gopeer branch"); their rows say so.
 | `eed4cb5` | `MDB_PREVSNAPSHOT`, for both formats | ported (`readHeader`'s previous, `metaByIn`, `endPrevSnapshot`, `register`'s claim; `lmdb` `prevsnapshot_test.go`) |
 | `7af058c` | `MDB_PREVSNAPSHOT` against C 1.0 | ported (`tests/lockfile` `TestPrevSnapshotFilesAsC`, `TestPrevSnapshotCWaitsForTheFirstCommit`, `TestPrevSnapshotReadOnlyNextToC`; C 0.9 audits the 0.9 files) |
 | `b38ed0e` | the tools' `-v` | not applicable: the commands in `cmd/` keep lmdb-go's options |
-| `0b0e5f7`, `a66e203` | the interop `MDB_PREVSNAPSHOT` scenario | gopeer branch (`--prevsnapshot`); the scenario's run against the port after the merge |
+| `0b0e5f7`, `a66e203` | the interop `MDB_PREVSNAPSHOT` scenario | gopeer branch (`--prevsnapshot`); after the merge the scenario passes with the Go peer next to the peers that open with the flag, and its steps pass by hand with gopeer opening with it ("tests, interop, CI" below) |
 | `53aac47` | docs: `MDB_PREVSNAPSHOT` is implemented | ported (`lmdb.PrevSnapshot`'s docs, `lmdb/DEVIATIONS.md`) |
 | `9ce7815` | a handle closing with the exclusive lock publishes the newest txnid (row 70) | ported (`publishNewestAtClose`) |
 | `eff18f3` | `MDB_PREVSNAPSHOT` with two-phase commit; no rollback while the flag lasts | ported (`writeMeta` ends the flag; `TestPrevSnapshotPreparedCommitEndsTheFlag`) |
@@ -716,7 +773,7 @@ differential's two-phase steps ("gopeer branch"); their rows say so.
 | `251405c`, `37106c9`, `72a2aaf`, `04b083c` | the feature `split-freelist`, a half-written pair left as it is | ported (see the ledger); rollback of a no-op commit refused (`d4dbc84`'s `rollback.rs`: `TestRollbackSameSnapshot`) |
 | `9a9aef5` | `NO_LOCK`: a writer names the file's newest snapshot at its begin | ported (`beginWrite`; `TestNoLockWriterNamesTheNewestSnapshot`) |
 | `8d61bc6`, `6852d62`, `394f91b`, `7ab147d`, `67511dd`, `90d95a4`, `d61b31b`, `dd0a89a`, `458d67a`, `adb1b23`, `d56d55b`, `3af7256`, `5d0878e`, `e16da88`, `eab054b`, `70d44ee`, `f8b799b`, `686fe4e`, `c337f0d` | rlmdb's documentation site | not applicable |
-| `9ffe9ab` | cargo 1.100's build directory | ported where the tests find rlmdb's binaries (`coracle.InteropBin` looks in both layouts) |
+| `9ffe9ab` | cargo 1.100's build directory | ported where the tests find rlmdb's binaries (`coracle.InteropBin` looks in both layouts), on this branch and the gopeer branch alike; the merge keeps the latter's (`a39bd24` below) |
 | `8aab953`, `5923abb`, `b8ca2cb` | Android | lock-file branch |
 | `8530349` | every Apple system | lock-file branch |
 | `a9c055d` | illumos and Solaris | lock-file branch |
@@ -727,12 +784,93 @@ differential's two-phase steps ("gopeer branch"); their rows say so.
 LMDB 1.0's two-phase commit, ported before the next sync (the owner chose
 the API, `lmdb/DEVIATIONS.md`). rlmdb's later commits for it (`cbc01d4`
 the write differential, `78bd864` the interop scenario, `efe64c0` docs,
-`9ff9be3` C test programs) come with that sync: they need a newer oracle.
+`9ff9be3` C test programs) came with the oracle at `bd52132` ("Sync with
+rlmdb `c263389..bd52132`: tests, interop, CI" below).
 
 | rlmdb | what | here |
 |---|---|---|
 | `328d805` | `RwTxn::prepare`, `PreparedTxn`, `Environment::rollback`; `write_meta_page` shared by commit and rollback; `WriterState::last_meta` removed; `adopt_txnid` adopts a differing txnid | ported: `Txn.Prepare` (`prepare0` and `writeMeta`, the state flag `txnPrepared`, C's `MDB_TXN_PREPARE`, in `txnBlocked`), `Env.Rollback` (`rollback.go`), `Env.writeMetaPage`, `writerState.lastMeta` removed (a write transaction reads the meta page `mti_txnid` names), `adoptNewestTxnID` takes a differing txnid; `lmdb` `TestPrepare*`, `TestRollback*` (both formats, with and without a lock file, another process's rollback), `tests/lockfile` `TestTwoPhaseWithC` and `TestPreparedProcessKilled` against C 0.9 and C 1.0 |
 | `49dc0d6` | `mdb_txn_prepare` and `mdb_env_rollback` in the C API | its behaviour on handles is the model of package `lmdb` (`Txn.Prepare`, `Env.Rollback`): after the prepare every operation, of the transaction and of its cursors (detached, not freed), fails with `MDB_BAD_TXN`, a second prepare with `MDB_TXN_PENDING`; an empty prepare's `Commit` returns nil |
+
+## Sync with rlmdb `c263389..bd52132`: tests, interop, CI
+
+Branch `t3/sync-rlmdb-two-phase-interop`, with the C oracles, `rpeer` and
+the interop harness at `bd52132`: the commits of the range that change
+tests, the interop harness, CI or documentation, oldest first. The
+engine's, MDB_PREVSNAPSHOT's, the incremental dump's, the opt-in
+features' and the lock file's commits of the range are in the sections of
+their own branches. A merge commit stands for the commits it merged (named
+in brackets where there is one).
+
+| rlmdb | what | here |
+|---|---|---|
+| `cbc01d4` | two-phase commit in the write differential against C 0.9 and C 1.0: `writeops` ops that end the top-level transaction and begin the next (`tc`, `tp`, `ta`, `rb:<delta>`); at every `tp` the file between the phases is the committed one with the meta pages from before | ported: `tests/engine/twophase_test.go` (`twoPhaseScript`, `checkBetween`, `goEndTop`, `driver.endTop`; `TestDifferential09TwoPhaseCommit` on OS-size pages, `TestDifferential10TwoPhaseCommit` at 256 B to 64 KiB pages, each plain, DUPSORT and with Go-side spills); `level` hands the top-level ops to `runRound`, which begins the next transaction. Beyond rlmdb's: the committed files are compared page by page (`pagecmp`) at every `tp` in 0.9 too, and after every `rb` both meta pages are C 1.0's byte for byte, so the page a rollback writes is checked against C, not only against `lmdb` `TestRollbackMetaPage`'s own expectation |
+| `78bd864` | interop: the peer commands `prepare` and `rollback`, the `two_phase_commit` scenario for every pair; `external_peer_knows_every_command` asks an external peer for the commands C implements and no others | ported to `tests/gopeer` (`cmdPrepare`, `cmdRollback`, `fillInTxn`, `--abort`; `impl.go`: `hasTwoPhase`, `prepareTxn`, `rollbackEnv`): `--impl port` implements both for both formats; `--impl cgo` (C 0.9) lists them as not implemented and exits 4 with a `NOT-IMPLEMENTED` line, as `cpeer`, so the scenario lets the other peer prepare or skips |
+| `efe64c0` | docs: LMDB 1.0's two-phase commit is implemented | not applicable (rlmdb's docs; here `lmdb/DEVIATIONS.md`, "Two-phase commit") |
+| `9ff9be3` | the two-phase C test programs after `rlmdb.h` lost LMDB 1.0's declarations | oracle build only: `cpeer.h` declares the two prototypes for `cpeer_capi`, which is not built here; `cpeer` and `cpeer10` build from the same sources as before (`scripts/build-c-oracles.sh`, `tests/cmd/build-c-oracles`) |
+| `0a1afd3` | `install-libs.sh`: long prefixes on macOS | not applicable (no C libraries here) |
+| `719bdf0` | `linux-test.sh`: the docker context's daemon, an unshared checkout, no core dumps | mirrored in `scripts/linux-test.sh`: `DOCKER_HOST` from the current docker context (Colima), Lima's and Colima's sockets as fallbacks, an error that says so when `/work` or `/rlmdb` arrive empty, `--ulimit core=0` |
+| `99a561d` | `windows.yml`: 900 s for a peer command | not applicable (rlmdb's CI); a slow Windows machine running the matrix with the Go peer may need `INTEROP_TIMEOUT_SECS` as there |
+| `c8b694b` (`e18b157`) | CI on pushes to main and on pull requests, not both | not applicable (no CI here) |
+| `87076f7` | `COMPATIBILITY.md`: Linux x86-64 runs in CI | not applicable (rlmdb's status) |
+| `b35bbe2` | a simpler README | not applicable |
+| `9d0c167` | test speed: `RLMDB_TEST_SCOPE=platform`, `$RLMDB_TEST_SCRATCH`, the dev profile at opt-level 1, the interop scenarios' item counts scaled below 4 KiB pages, `pagesize10.rs` at 16 KiB, CI jobs; `a30b9e5`, a C API callback that unwinds | not applicable: rlmdb's harness and CI (the matrix with the Go peer runs at rlmdb's default, the full scope); `a30b9e5` is rlmdb-capi's (no C API here) |
+| `1563243` (`bdde3a0`) | `incr10`: QEMU's all-or-nothing write in the freed-run test | the incremental backups' (section below) |
+| `db48bd8` (`8ac4ff9`) | `AGENTS.md`: write in clear language | not applicable (rlmdb's `AGENTS.md`; this repository has its own) |
+| `b672bdf` | `b69e89b`: the random cursor differential takes row 59 one op later; `4355c6d`: the incremental dump test's writer stops on its own | `b69e89b`: not applicable (rlmdb's read-cursor differentials over `mtest` data, which this port does not have; see `555309b` in the previous sync); `4355c6d`: the incremental dump's |
+| `c78527b` | the documentation site, the crate documentation, pages on locking, byte order, features and split-freelist | not applicable (rlmdb's docs) |
+| `a39bd24` (`9ffe9ab`) | the tests find cargo's outputs in cargo 1.100's build directory | ported: `coracle.InteropBin` also looks in `target/release/build/rlmdb-interop/<hash>/out/bin` (`TestInteropBinInBothLayouts`) |
+| `3595728` (`b343326`) | CI: `docker/setup-qemu-action` v4 | not applicable |
+| `2459100` (`300f36d`) | a time limit on the tools the interop tests run | rlmdb's harness (`wait_with_output`, `command_output`); nothing in the peer changes |
+| `ea508ea` (`43125f6`) | rlmdb-tools: the binaries are named `rlmdb_stat`, `rlmdb_dump`, ... | no change: the tests here run C's tools from the interop build (`mdb_stat`, `mdb_dump`, ..., not renamed), never rlmdb's; `rtools` keeps its name |
+| `5553fce` | docs: operations pages, the new tool names | not applicable |
+| `bd52132` (`ecbc020`) | `AGENTS.md`: how to write code comments that are easy to read | not applicable (rlmdb's `AGENTS.md`) |
+
+Also on this branch, for rlmdb's `0b0e5f7` (the `prev_snapshot` scenario,
+whose engine side is MDB_PREVSNAPSHOT's): gopeer takes `--prevsnapshot`
+as the C peers do, a usage error with `--impl cgo` (LMDB 0.9, as `cpeer`)
+and `lmdb.PrevSnapshot` for `Env.Open` with `--impl port`, which `Open`
+refused (`EINVAL`) on this branch and accepts since the merge into
+`t3/rlmdb-bd52132-sync`. The harness does not ask an external peer for
+it yet (`Peer::opens_prev_snapshot`), so the scenario runs with the Go
+peer only next to a peer that opens the previous snapshot: after the
+merge, `external_pairs` 5 and `external_pairs10` 7 `prev_snapshot` tests
+pass so (macOS arm64). The scenario's steps run by hand with gopeer
+opening with `--prevsnapshot` (as the reader, the writer with the flag
+and the holder, next to Go, Rust, C 0.9 and C 1.0 on their formats, and
+next to Rust and C 1.0 opening with it) pass as well. rlmdb's interop matrix with the Go peer at `bd52132`
+(`tests/gopeer/README.md`), on macOS arm64 and Linux arm64 (glibc):
+`external_peer` 5, `external_pairs` 175 and `external_pairs10` 245
+tests, all passing with `--impl port`; with `--impl cgo` too, the 1.0 ones
+skipped and `two_phase_commit` prepared by Rust or skipped.
+
+## Incremental backups: rlmdb `t3/incr-dump` (merged in `d7ffad5`)
+
+LMDB 1.0's `mdb_env_incr_dump`, `mdb_env_incr_dumpfd` and
+`mdb_env_incr_loadfd`, ported ahead of the sync to `bd52132` on branch
+`t3/lmdb-incremental-backup`. The API is the owner's choice, in the style
+of `Copy` and `CopyFD` (`lmdb/DEVIATIONS.md`): `Env.IncrDump(path,
+txnid)`, `Env.IncrDumpFD(fd, txnid)`, `Env.IncrLoadFD(fd)`, txnids as
+`uintptr`. The branch's other commits (two-phase commit after `328d805`,
+`MDB_WRITEMAP`, `MDB_PREVSNAPSHOT`, CI) belong to the rest of that sync;
+the incremental-backup commits, oldest first:
+
+| rlmdb | what | here |
+|---|---|---|
+| `836e3e9` | `KNOWN_C_BUGS.md` rows 65 and 66, C 1.0's incremental load | their decisions ported with `e89a4eb`, `222dfd5` (the ledger above) |
+| `e89a4eb` | `Environment::incr_dump`, `incr_dump_to_path`, `incr_load`; `begin_with_meta_pages` shared with the plain copy; `try_lock_writer_state`, `lock_map`, `pinning_readers`, `lock_if_unowned` | ported: `incr.go` (`IncrDumpTo`, `IncrDump`, `IncrDumpFD`, `IncrLoadFrom`, `IncrLoadFD`), `beginWithMetaPages` (`copy.go`, split from `copyPlain`); the exclusivity as `writerMu.TryLock`, the writer lock (`TryLockWriter` without a lock file), `loadGate` and `snapshotPinned` (the ledger above); C's walk itself was replaced by `a6e9b28` |
+| `ea7e2cf` | rlmdb-capi: `mdb_env_incr_dump`, `_dumpfd`, `_loadfd`; a descriptor that cannot be one fails at the first write or read | the model of package `lmdb` (`lmdb/incr.go`) and of `IncrDumpFD` and `IncrLoadFD` (`handle`: a duplicate, or the error of `EBADF`, on Windows `ERROR_INVALID_HANDLE`, for -1 and NULL, `sys.InvalidHandle`); `ENOTSUP` for 0.9 before anything is created |
+| `8c91617` | rlmdb-tools: `mdb_dump -i`, `mdb_load -i` | not applicable: `cmd/` has no dump or load tool (only `lmdb_copy` and `lmdb_stat`) |
+| `5feca14` | interop `incr10.rs` and `tools10.rs` against C 1.0 | ported: `tests/engine/incr10_test.go` (C 1.0 and the Go engine write the source in turns, the dumps against `mdb_dump10 -i` at 256 B, 1 KiB, the OS page size and 64 KiB, chains loaded both ways and audited by C), `tests/lockfile/incr10_test.go` (a C 1.0 reader makes the load fail, a C 1.0 holder reads its result, a C 1.0 writer makes it wait); `tools10.rs`: not applicable (no tools) |
+| `d8672be` | docs: incremental backups are implemented | `README.md`, `lmdb/DEVIATIONS.md`, this file |
+| `a6e9b28` | the dump holds only the file's own pages (row 72 not ported) | ported (`fileView.walk`, `recordPages`); rlmdb's tests: `TestIncrStaleOverflowPagesAreNotRecords`, `TestIncrEveryPageOfTheSnapshotIsDumped`, and against C `TestIncrC10RestoresTheSourceFromGosDumpOfAFreedRun`, `TestIncrC10RestoresALiveRunC10sDumpStepsOver` |
+| `455730f` | rlmdb-tools: `mdb_load -i` always means LMDB 1.0 | not applicable (no tools) |
+| `222dfd5` | the load writes each dump's meta pages last, synced (row 65) | ported (`heldMetas`; `TestIncrInterruptedLoadKeepsTheBaseSnapshot`, `TestIncrLongerInterruptedIncrementNeedsTheDumpAgain`, `TestIncrDumpsBackToBackCommitOneByOne`) |
+| `d846177` | incremental backups with `MDB_PREVSNAPSHOT`; the load publishes only after writing meta pages | ported: the dump's bound is the transaction's snapshot (the previous one under the flag), the load publishes only when it wrote meta pages and then ends the flag (`publishLoaded`, `endPrevSnapshot`; finished after the merge into `t3/rlmdb-bd52132-sync`, which has the flag); rlmdb's `prev_snapshot_dumps_and_loads` as `TestIncrPrevSnapshotDumpsAndLoads` (with a lock file and NoLock), `a_load_ends_prev_snapshot_for_other_processes` as `tests/lockfile` `TestIncrLoadEndsPrevSnapshotForC10` |
+| `aa4b81b`, `670702e` | rlmdb-tools: the errno `mdb_dump -i` reports for a rejected txnid (row 76), C's patch 0001 | not applicable (no tools) |
+| `3a14f9b` | incremental backups on Windows: restored files compared by pages, C's Windows load and copies (rows 34, 66, 72, 75) | ported where it applies: `samePages` (zeros past the shorter file), `copy10` makes the base with the Go engine where C's unbuffered copy fails (row 34), `ERROR_NOACCESS` for C's stale run on Windows; run on Windows: not yet (no machine) |
+| `d7f478a` | tests: C 1.0's Windows load and `mdb_strerror` patched (0002, 0003) | nothing to port: the oracles come from rlmdb's build; with the patched C, `mdb_load10 -i` takes a pipe on Windows too, as the tests here feed it |
+| `bdde3a0` (merge `1563243`) | incr10: QEMU's all-or-nothing write in the freed-run test | ported: `scripts/linux-test.sh` sets `LMDB_TEST_NO_PARTIAL_WRITE` for the QEMU-emulated platforms, and the test expects no stale page in C's dump then, as on Windows |
 
 ## Windows: rlmdb's Windows commits (up to `3df6995`)
 
@@ -800,6 +938,22 @@ Divergences from rlmdb on the BSDs (none changes a file):
 * OpenBSD has no `O_DIRECT` for copies: nothing to do, the copy target is
   never opened with it here ("Design decisions").
 
+## Platforms: rlmdb's lock and platform commits of `c263389..bd52132`
+
+The commits of the sync to `bd52132` that touch `internal/lockfile`,
+`internal/sys` and the build constraints, ported on branch
+`t3/extend-platform-lock-support`; the engine's are in the sync section
+above. "Compile-checked" means built and vetted for that `GOOS`, nothing
+run there.
+
+| rlmdb | what | here |
+|---|---|---|
+| `53dac33` (merged in `ad8b561`) | the SysV exclusive opener takes over the set its stale lock file names (row 46) | ported (`namedSet`, read before the table is reset; `checkReusable` checks the size first, then takes the set the lock file names, then one that passes the owner check, and turns that check's `EPERM` and `EACCES` into `EEXIST`); rlmdb's tests on macOS's SysV semaphores, with `notOwner` playing another account (`TestSysVCreateTakesOverTheSetTheLockFileNames`, `TestSysVCheckReusableRefusesAnUnnamedSetOfAnotherAccount`, `TestSysVNamedSetNeedsATableOfThisFormat`, the named case of `TestSysVCreateRefusesALargerSet`); not run on a BSD |
+| `8aab953`, `5923abb`, `b8ca2cb` (merged in `47cc32a`) | Android: plain process-shared mutexes (bionic has no robust ones; C turns `MDB_USE_ROBUST` off), `fsync` for `MDB_FDATASYNC`; bionic's `getopt` in the tools, the system libraries of `librlmdb.a`, Termux tests and CI | ported: `GOOS=android` builds the linux files, so `shared_cgo.go` leaves out `PTHREAD_MUTEX_ROBUST` and `pthread_mutex_consistent` under `__ANDROID__`, and `internal/sys/sync_android.go` (`fsync`) replaces `sync_linux.go`; the layout follows bionic's 40-byte, 4-byte aligned mutex through cgo (version 2: reader mutex at 20, `mti_format` `0x2c1e8002`, computed from C's declarations: `TestLayoutsPerPlatform`, `TestLockDesc`; `TestLayoutsMatchCompiledC` takes `android-arm64` and `android-amd64` probe objects, which no script here builds yet); the tests that need a robust mutex skip there (`robustMutexes` in `region_test.go`, `lmdb/recovery_linux_test.go`). Compile-checked only (PLAN.md "Android, illumos, Solaris, iOS"); the tools, the C library's link line, `termux-test.sh` and CI: not applicable |
+| `a9c055d` (merged in `5f60625`) | illumos and Solaris as C builds them: robust process-shared mutexes in the lock file (24 bytes), `pthread_t` an `unsigned int` (`mr_tid` 4 bytes at 12; `READER_TID`, `READER_TID_SIZE` follow `pthread_t`), Solaris's `pwritev`, no `O_DIRECT` for copies on Solaris; the tools, the C library's link line, OmniOS tests and CI | ported: the `solaris` build constraint covers illumos, so `shared_cgo.go` and `shared_nocgo.go` take `solaris` (cgo for the mutexes, `NoLock` only without it, as on Linux), `layout_solaris.go` (`hostPlatform` with a 4-byte `pthread_t`, `ReaderTID` 12, `ReaderTIDSize` 4; `layout_unix.go` is `unix && !solaris`), `internal/sys/sync_solaris.go` (`fdatasync`, `O_DSYNC`, `madvise`); the layouts, computed from C's declarations (`illumos` in `TestLayoutsPerPlatform`, `TestLockDesc`: version 1 reader mutex at 8, txnid at 32, version 2 reader mutex at 24 and `mti_format` `0x2ad72002`, readers at 128 in both; `TestLayoutsMatchCompiledC` takes `illumos-amd64` and `solaris-amd64` probe objects, which no script here builds yet); the robust-mutex tests count illumos and Solaris (`tests/lockfile`, `lmdb` `TestTxn_Commit_wrongThread`); `pwritev` and `O_DIRECT`: nothing to do (the commit gathers a run into one `pwrite` outside Linux, and copies are never opened with `O_DIRECT` here, "Design decisions"). Compile-checked only, without cgo (no illumos or Solaris C toolchain here; PLAN.md "Android, illumos, Solaris, iOS"); the tools, link line, OmniOS VM and CI: not applicable |
+| `8530349` (merged in `8d89e84`) | every Apple system built as macOS (`target_vendor = "apple"`: named semaphores, `F_FULLFSYNC`, `F_NOCACHE`); the SysV code of the macOS tests on macOS only (tvOS and watchOS have no `fork`) | Go has `darwin` and `ios` only, and `GOOS=ios` builds the darwin files, so iOS had macOS's locks and syncs already; one check named `darwin`: the `F_FULLFSYNC` after the meta page's `O_DSYNC` write (C's `__APPLE__` in `mdb_env_write_meta`) tested `runtime.GOOS == "darwin"`, false on iOS, now `sys.DSyncNeedsFdatasync` (`darwin` or `ios`). The SysV code stays in iOS builds (the SDK has `semget`; no iOS lock file uses it). Compile-checked: `ios/arm64` and `ios/amd64` vet, build and `go test -c` of both modules with cgo against Xcode's SDKs; without cgo the libraries compile (PLAN.md "Android, illumos, Solaris, iOS") |
+| `9f2140d` | rlmdb-capi's README rewritten as a user guide, its details moved to `rlmdb-capi/DETAILS.md`; `os/unix.rs`: one comment's pointer to that file | the comment of rlmdb's `DataMap` has no counterpart here (`sys.DataMap` cites no rlmdb-capi document); this port's pointers to sections that moved follow (`AGENTS.md` sources of truth, `lmdb/DEVIATIONS.md`) |
+
 ## Open items
 
 * `MemLock` doubles as the test stand-in for the lock file; the real
@@ -818,6 +972,9 @@ Divergences from rlmdb on the BSDs (none changes a file):
   their lock-file layouts checked against C compiled for them
   (`scripts/bsd-cc-check.sh`); FreeBSD 15.1 and OpenBSD 7.9 arm64
   tested, the others not run (PLAN.md "The BSDs").
+* Android, illumos, Solaris and iOS: compile-checked only (PLAN.md
+  "Android, illumos, Solaris, iOS"); `shared_cgo.go` has not been
+  compiled against bionic or the C library of illumos or Solaris yet.
 * Big-endian: the root module and the tests module (C oracles built in
   the container) pass on s390x under QEMU user emulation
   (`LINUX_TEST_IMAGE=golang:1.25-trixie LINUX_TEST_PLATFORM=linux/s390x

@@ -8,7 +8,7 @@ which follows LMDB (Howard Chu, Symas Corporation) function by function
 and writes the same bytes as C LMDB 0.9 and 1.0. Behaviour is that of
 lmdb-go v1 on C LMDB except as listed here. What the engine does
 differently from C is in `internal/engine/PORTING.md` and in rlmdb's
-`KNOWN_C_BUGS.md` and `rlmdb-capi/README.md` ("Differences from C LMDB
+`KNOWN_C_BUGS.md` and `rlmdb-capi/DETAILS.md` ("Differences from C LMDB
 0.9.37"), whose decisions the port keeps.
 
 ## lmdb-go v1 bugs not kept
@@ -72,7 +72,7 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   in `Update`, `UpdateLocked` and `RunTxn`: the operation's return value
   then decides between the commit and the abort. `Rollback` takes the
   `uintptr` of `Txn.ID`. Where this differs from C 1.0 (rlmdb's
-  `KNOWN_C_BUGS.md` rows 61 to 64, `rlmdb-capi/README.md`):
+  `KNOWN_C_BUGS.md` rows 61 to 64, `rlmdb-capi/DETAILS.md`):
   * a transaction with nothing to write ends at `Prepare` as an empty
     commit; `Commit` then returns nil (C's frees memory twice, row 61),
     `ID` 0;
@@ -85,6 +85,45 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
     (row 64); a read-only environment gets `EACCES` (C goes `MDB_PANIC`);
   * cursors of a prepared transaction are detached, not freed: their
     operations fail with `BadTxn`, `Close` works.
+* Incremental backups, LMDB 1.0's `mdb_env_incr_dump`, `mdb_env_incr_dumpfd`
+  and `mdb_env_incr_loadfd` (rlmdb's `Environment::incr_dump`,
+  `incr_dump_to_path` and `incr_load`), for LMDB 1.0 environments, in the
+  style of `Copy` and `CopyFD`: `Env.IncrDump(path string, txnid uintptr)
+  error`, `Env.IncrDumpFD(fd uintptr, txnid uintptr) error` and
+  `Env.IncrLoadFD(fd uintptr) error`, the txnid a `uintptr` as in
+  `Env.Rollback`. lmdb-go v1 and v2 have none of them. As in rlmdb's C API
+  (`rlmdb-capi/DETAILS.md`), an LMDB 0.9 environment gets `ENOTSUP`
+  (its pages record no txnid; no dump file is created), and a descriptor
+  that cannot be used gets the error of the first write or read (`EBADF`,
+  on Windows `ERROR_INVALID_HANDLE`): a dump with nothing to write
+  succeeds, as in C. Where this differs from C 1.0 (rlmdb's
+  `KNOWN_C_BUGS.md` rows 65, 66 and 72 to 74):
+  * the dump takes a page for a record only if its header names its own
+    position, with a txnid above the given one and at most the snapshot's
+    (overflow runs only if they end within the snapshot and the file), and
+    looks at every page position: C's walks from header to header through
+    free pages, so after a freed overflow run was partly reused it dumps
+    the old value's bytes as pages, steps over live pages or fails
+    (`EFAULT`, an endless loop; row 72). Elsewhere the dumps are C's bytes,
+    and C 1.0 loads this one's;
+  * the load writes each dump's meta pages after its data pages, each
+    step synced whatever `NoSync` says (C: the meta pages first, no sync;
+    row 65), so an interrupted load leaves the base's snapshot current;
+  * the load holds the writer lock, fails with `EBUSY` while a read
+    transaction pins a snapshot (of any process in the lock file; of any
+    `Env` of the file without one) or this `Env` has a write transaction,
+    holds this process's new transactions back until it is done, and
+    publishes the loaded snapshot in the lock file (C takes no lock and
+    leaves `mti_txnid` stale; row 65);
+  * the load reports malformed input: `EIO` for an input that ends inside
+    a page, the read error, `Corrupted` for an empty overflow run, a run
+    that starts at a meta page and a page past the map size of the
+    environment, its file and the dump (C stops quietly at a short header,
+    loops for ever inside a page, overruns its buffer, writes pages
+    anywhere; row 66);
+  * a short write of a meta page to the dump is continued (C takes it for
+    whole; row 73), and `IncrDump` does not set `NoSubdir` in the
+    environment's flags (C does, for good; row 74).
 
 ## Behaviour that differs
 
@@ -126,15 +165,20 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   snapshot. With `NoLock` the environment has the data file to itself in
   the process until its first commit (other opens of it: `EBUSY`). The
   prepared transaction's `Commit` ends the flag, not its `Prepare`, as in
-  C.
+  C. An incremental load (`IncrLoadFD`) that writes meta pages ends it
+  too, as a commit does (C 1.0's load leaves it, and the handle on the
+  snapshot before the loaded one), and an incremental dump (`IncrDump`,
+  `IncrDumpFD`) of a handle with the flag is one of the previous
+  snapshot, as its plain copy is (C 1.0's holds the latest commit's meta
+  page and pages, cut off at the previous snapshot's end; rlmdb row 72).
 * **Builds without cgo.** lmdb-go v1 did not build without cgo. Here only
   the writer and reader-table locks shared with other processes are libc
-  objects (`internal/lockfile`). On Linux and the BSDs they are reached
-  through cgo: built without cgo (`CGO_ENABLED=0`, Go's default when
+  objects (`internal/lockfile`). On Linux, Android, the BSDs, illumos and
+  Solaris they are reached through cgo: built without cgo (`CGO_ENABLED=0`, Go's default when
   cross-compiling or without a C compiler), `Env.Open` without `NoLock`
   returns `ErrNoSharedLocking` before touching the file system; `NoLock`
   environments work, and so do the commands in `cmd/` only in a cgo build.
-  On macOS a build without cgo calls the semaphores in
+  On macOS (and iOS) a build without cgo calls the semaphores in
   libSystem directly and works fully. Windows builds need no cgo at all
   (see Windows). `SharedLockingAvailable` says which kind of build is
   running.
@@ -303,13 +347,16 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   that). The lock file's writer mutex pins the goroutine itself while it
   holds the lock. A write transaction committed on another thread (a
   program error) is committed, but `Commit` returns an error wrapping
-  `ErrTxnWrongThread` and the mutex's error (Linux and FreeBSD: `EPERM`;
-  Windows: `ERROR_NOT_OWNER`), so `errors.Is` finds either and
-  `IsErrnoSys(err, syscall.EPERM)` holds; it is not an `*OpError`. The
+  `ErrTxnWrongThread` and the mutex's error (Linux, FreeBSD, illumos and
+  Solaris: `EPERM`; Windows: `ERROR_NOT_OWNER`), so `errors.Is` finds
+  either and `IsErrnoSys(err, syscall.EPERM)` holds; it is not an
+  `*OpError`. The
   mutex stays with the thread that took it, until that thread exits, and
   the next writer recovers it as from a dead writer. C ignores the error
   (v1's `Commit` returned nil); `Abort` reports nothing, as C. Semaphores
-  (macOS, the other BSDs) belong to no thread: no error there.
+  (macOS, iOS, the other BSDs) belong to no thread: no error there, and
+  neither on Android, whose mutex is not robust and which any thread
+  unlocks, as in C.
 * **`ReaderList`.** `fn` gets one line per call, as C's message function.
   `fn == nil` is `EINVAL` (v1: an `OpError` holding errno -1). Before
   `Open` and with `NoLock` the text is `(no reader locks)` (C's output
@@ -422,11 +469,15 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   semaphores for LMDB 0.9 lock files, as on macOS (NetBSD's names are 14
   characters, as C's), and for LMDB 1.0 lock files the SysV semaphore set
   of C 1.0 (`semget(ftok(lockfile, 'M'))`), which tells the next writer
-  about one that died. The first opener of such a lock file refuses a set
-  at its key that is not a set of two it may change (another program's
-  set whose `ftok` key collides: `EEXIST` for a larger one, the
-  `semctl` error for another user's), where C 1.0 and rlmdb before
-  `2fb635e` reset it (rlmdb `KNOWN_C_BUGS.md` row 46). `MDB_FDATASYNC` is
+  about one that died. The first opener of such a lock file takes over the
+  set at its key only if it has two semaphores and is the environment's:
+  the stale lock file names it (a process that died with the environment
+  open left it, whatever account it ran as) or the opener's account owns
+  it. Any other set fails the open with `EEXIST` and is left alone
+  (another program's set whose `ftok` key collides, a larger one, or
+  another account's set the lock file does not name), where C 1.0 and
+  rlmdb before `2fb635e` reset it (rlmdb `KNOWN_C_BUGS.md` row 46,
+  rlmdb `53dac33`). `MDB_FDATASYNC` is
   `fsync`. On OpenBSD, which has
   no unified buffer cache, every write to the data file is followed by
   `msync(MS_INVALIDATE)` of the map, widened to whole OS pages where C's
@@ -436,6 +487,16 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   `scripts/bsd-cc-check.sh`). FreeBSD 15.1 and OpenBSD 7.9 on arm64 are
   tested, against C LMDB 0.9 and 1.0 built there; NetBSD, DragonFly and
   amd64 have not run.
+* **Android, illumos, Solaris, iOS** (64-bit) follow rlmdb's support for
+  them and C LMDB's choices there. Android: Linux's process-shared
+  mutexes in the lock file, not robust (bionic has none; C turns
+  `MDB_USE_ROBUST` off there), so a writer that dies holding the writer
+  mutex leaves it locked, as on macOS; `MDB_FDATASYNC` is `fsync`.
+  illumos and Solaris: Linux's robust mutexes (24 bytes), and a 4-byte
+  `mr_tid` (`pthread_t` is an `unsigned int`). iOS: macOS's semaphores
+  and syncs. As on Linux, Android, illumos and Solaris take the locks
+  through cgo and have `NoLock` only without it. They are compile-checked
+  only (`PLAN.md`), not run.
 * **64-bit only.** lmdb-go v1 built and ran on 32-bit platforms with C
   LMDB, whose 32-bit data files are a format of their own (the file
   depends on `sizeof(size_t)`), not shared with 64-bit processes. This

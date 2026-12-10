@@ -38,7 +38,6 @@ package engine
 
 import (
 	"os"
-	"runtime"
 
 	"github.com/PowerDNS/lmdb-go/internal/format"
 	"github.com/PowerDNS/lmdb-go/internal/sys"
@@ -381,8 +380,8 @@ func (e *Env) writeMetaPage(m *sys.DataMap, toggle int, meta, restore *format.Me
 		f = e.metaFile
 	}
 	err := sys.Pwrite(f, buf[format.MetaMapSize:], off)
-	if err == nil && runtime.GOOS == "darwin" && syncFD && e.metaFile != nil {
-		// O_DSYNC does not flush the drive cache on macOS.
+	if err == nil && sys.DSyncNeedsFdatasync && syncFD && e.metaFile != nil {
+		// O_DSYNC does not flush the drive cache on macOS (and iOS).
 		err = sys.Fdatasync(e.metaFile)
 	}
 	if err == nil {
@@ -433,7 +432,7 @@ func (e *Env) writeDuplicateMeta(m *sys.DataMap, meta *format.Meta, buf *[format
 		f = e.metaFile
 	}
 	err := sys.Pwrite(f, buf[format.MetaMapSize:], off)
-	if err == nil && runtime.GOOS == "darwin" && syncFD && e.metaFile != nil {
+	if err == nil && sys.DSyncNeedsFdatasync && syncFD && e.metaFile != nil {
 		// O_DSYNC does not flush the drive cache on macOS.
 		err = sys.Fdatasync(e.metaFile)
 	}
