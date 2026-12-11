@@ -691,8 +691,8 @@ func (t *Txn) overflowData(pgno uint64, n int) ([]byte, error) {
 
 // Get is mdb_get: the value stored under key, or MDB_NOTFOUND. For
 // DUPSORT databases, the first data item of the key. In a write
-// transaction the value may live in a dirty page and is valid until the
-// next change.
+// transaction the value is valid only until the next change in it (it may
+// live in a dirty page).
 func (t *Txn) Get(dbi DBI, key []byte) ([]byte, error) {
 	if err := t.usable(); err != nil {
 		return nil, err

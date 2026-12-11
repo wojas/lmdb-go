@@ -111,8 +111,8 @@ func wantCorrupted(what string, err error) error {
 // TestSmall09PagesAreRefused: 0.9 files of pages below 2 KiB
 // (Layout.MinPageSize): C 0.9 creates none (it uses the OS page size) but
 // opens them, and its largest key and MDB_DUPSORT item (511 bytes) no longer
-// fits their nodes, a P_LEAF2 page holding a single such item: C writes past
-// its pages (KNOWN_C_BUGS.md row 48). They are refused with MDB_INVALID,
+// fits their nodes, and a P_LEAF2 page cannot hold two such items: C writes
+// past its pages (KNOWN_C_BUGS.md row 48). They are refused with MDB_INVALID,
 // read-write and read-only; at 2 KiB pages of items of the largest size
 // split as at any other size.
 func TestSmall09PagesAreRefused(t *testing.T) {

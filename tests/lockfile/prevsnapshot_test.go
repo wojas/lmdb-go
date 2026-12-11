@@ -294,18 +294,25 @@ func TestPrevSnapshotFilesAsC(t *testing.T) {
 	}
 }
 
+// mutexesOutliveLastUser: the shared locks are mutexes in the lock file,
+// which outlive the last process that closes the environment. On FreeBSD
+// they are mutexes there too, but the kernel destroys them with the lock
+// file's last mapping (rlmdb KNOWN_C_BUGS.md row 81).
+var mutexesOutliveLastUser = runtime.GOOS == "linux" || runtime.GOOS == "android" ||
+	runtime.GOOS == "illumos" || runtime.GOOS == "solaris"
+
 // TestPrevSnapshotCWaitsForTheFirstCommit: a Go writer on the previous
 // snapshot keeps the lock file's exclusive lock until its first commit: a
 // C reader that opens meanwhile waits, then reads that commit, whose txnid
 // the commit published (C 1.0 publishes the previous snapshot's: rlmdb
-// row 67). Where the lock objects live in the lock file and outlive their
-// last user (Linux), a Go handle that closes holding the lock leaves the
-// latest snapshot to the C reader that waited (C 1.0 leaves it the
-// previous one: row 70); elsewhere the last user removes the semaphores,
-// and C's open then fails (row 47). On FreeBSD the mutexes are in the lock
-// file, but the kernel destroys them with its last mapping, and the C
-// reader that waited fails its first lock with EINVAL, as next to a C
-// holder (row 81): skipped there, as in rlmdb.
+// row 67). Where the lock objects are mutexes in the lock file that
+// outlive their last user (mutexesOutliveLastUser), a Go handle that
+// closes holding the lock leaves the latest snapshot to the C reader that
+// waited (C 1.0 leaves it the previous one: row 70); where the last user
+// removes semaphores, C's open then fails (row 47). On FreeBSD the kernel
+// destroys the mutexes with the lock file's last mapping, and the C reader
+// that waited fails its first lock with EINVAL, as next to a C holder
+// (row 81): skipped there, as in rlmdb.
 func TestPrevSnapshotCWaitsForTheFirstCommit(t *testing.T) {
 	for _, c := range sides(t) {
 		env := c.prevBase(t)
@@ -326,7 +333,7 @@ func TestPrevSnapshotCWaitsForTheFirstCommit(t *testing.T) {
 		g.Close()
 		c.cAudit(t, "first commit", env, 2, 25)
 
-		if runtime.GOOS != "linux" {
+		if !mutexesOutliveLastUser {
 			if runtime.GOOS == "freebsd" {
 				t.Logf("%s: skipped the handles that close while C waits: "+
 					"the kernel destroys the mutexes with the last mapping (rlmdb KNOWN_C_BUGS.md row 81)", c.format)

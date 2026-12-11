@@ -227,8 +227,9 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   environment there, txnid 0.
 * **0.9 pages below 2 KiB.** A 0.9 data file of pages below 2 KiB is
   refused with `MDB_INVALID`, read-write and read-only (rlmdb row 48). C and
-  v1 open it (no 0.9 writer makes one; 511-byte keys and `DupFixed` items
-  do not fit its pages, and C writes past them). LMDB 1.0 files keep their
+  v1 open it (no 0.9 writer makes one; 511-byte keys do not fit its
+  nodes, a `DupFixed` page cannot hold two 511-byte items, and C writes
+  past its pages). LMDB 1.0 files keep their
   range from 256 bytes.
 * **Damaged files, more of them refused.** A transaction on a snapshot
   whose last page is below the meta pages, or the largest page number,
