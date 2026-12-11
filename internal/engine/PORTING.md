@@ -783,6 +783,20 @@ say so.
 | `a9c055d` | illumos and Solaris | lock-file branch |
 | `300f36d`, `43125f6` | rlmdb's interop tool time limits, the tools' binary names | not applicable (the tests here run `rtools`, whose name stays) |
 
+## Sync with rlmdb `bd52132..a790e921`: engine fixes, locks, tests
+
+Branch `t3/port-engine-lock-fixes`: rlmdb's engine fixes, the lock-file
+fix, the fork fixes, the FreeBSD and oracle rows and the corrected
+comments of the range. `MDB_WRITEMAP` (`6ef66562` and its follow-ups,
+rows 84 to 86) and the write-cursor stepping and C API safety commits are
+other branches'.
+
+| rlmdb | what | here |
+|---|---|---|
+| `67756bff`, `9ddcc2e9` | an overflow run read from the file must end within the file, unless this transaction or an ancestor wrote it (row 78); the test skipped on Windows | ported (`Txn.checkRun`, `runWrittenOrInFile`, `sys.DataMap.WithinFile`; `TestOverflowRunsPastTheFileEnd`, skipped on Windows as in rlmdb) |
+| `725d8426` | a write transaction refuses a mapped page whose header names another page (row 79) | ported (`Txn.mappedPageToWrite`, from `Txn.page` in a write transaction and `pageNotDirtyHere`; `cleanPage` unchecked as rlmdb's `clean_page`; `TestPageHeaderNamesAnotherPage`) |
+| `a817bc83` | docs: a page referenced from two places is one more damage that breaks MVCC | ported (`sys.DataMap`'s comment, the one list of these cases here) |
+
 ## Two-phase commit: rlmdb `328d805`, `49dc0d6` (ahead of the sync point)
 
 LMDB 1.0's two-phase commit, ported before the next sync (the owner chose

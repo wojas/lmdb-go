@@ -610,6 +610,7 @@ func (t *Txn) page(pgno uint64) (format.Page, error) {
 		if b := t.dirtyBuf(pgno); b != nil {
 			return pageOf(b[:t.pageSize], t.l)
 		}
+		return t.mappedPageToWrite(pgno)
 	}
 	return t.mappedPage(pgno)
 }
@@ -635,6 +636,22 @@ func (t *Txn) mappedPage(pgno uint64) (format.Page, error) {
 		return format.Page{}, format.PageNotFound
 	}
 	return format.Page{B: b, L: t.l}, nil
+}
+
+// mappedPageToWrite is mappedPage for a write transaction (rlmdb
+// TxnCore::mapped_page_to_write): the page must carry its own number in
+// its header (mp_pgno), else the result is MDB_CORRUPTED. Every page a
+// writer leaves in the file carries its own number, and a write cursor
+// takes a page's number from the header, as C's mdb_page_touch does: with
+// a damaged header the writer would copy and free the page the header
+// names, not the page the tree references (rlmdb KNOWN_C_BUGS.md row 79).
+// Read transactions do not use the header's number and are not checked.
+func (t *Txn) mappedPageToWrite(pgno uint64) (format.Page, error) {
+	p, err := t.mappedPage(pgno)
+	if err == nil && p.Pgno() != pgno {
+		return format.Page{}, format.Corrupted
+	}
+	return p, err
 }
 
 // overflowData is the data of an F_BIGDATA node: n bytes right after the

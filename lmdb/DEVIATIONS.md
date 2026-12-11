@@ -241,7 +241,12 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   the one before; `Txn.Drop` fails once its walk has visited, or its free
   list holds, more pages than the snapshot has; and a commit whose free
   list names a page twice fails. C and v1 walk such a tree for hours and
-  commit such a free list. Sound files see no difference.
+  commit such a free list. A delete, overwrite or drop of a value on
+  overflow pages fails with `MDB_CORRUPTED` when the run's length reaches
+  past the end of the data file (rlmdb row 78; C puts that many pages on
+  the free list), and a write transaction refuses a page whose header
+  names another page number (rlmdb row 79; C frees the page the header
+  names). Sound files see no difference.
 * **`Open` while the last user closes.** Where the last user of an
   environment removes its semaphores (macOS; OpenBSD, NetBSD and DragonFly),
   an `Open` that finds them gone starts again with the exclusive probe, up

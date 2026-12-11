@@ -381,32 +381,63 @@ func (t *Txn) pageLoose(mc cref, pgno uint64) error {
 }
 
 // overflowRunPages is the length of the overflow run at pgno (mp_pages),
-// checked against the transaction's pages: a corrupt count must not make
-// the free list grow by billions of entries.
+// checked with checkRun: a corrupt count must not make the free list grow
+// by billions of entries (C fails with ENOMEM at best; rlmdb
+// KNOWN_C_BUGS.md row 78).
 func (t *Txn) overflowRunPages(pgno uint64) (int, error) {
 	p, err := t.page(pgno)
 	if err != nil {
 		return 0, err
 	}
-	n := uint64(p.OverflowPages())
-	if !p.IsOverflow() || n == 0 || pgno+n < pgno || pgno+n > t.nextPgno {
+	if !p.IsOverflow() {
 		return 0, format.Corrupted
 	}
-	return int(n), nil
+	return t.checkRun(pgno, uint64(p.OverflowPages()))
 }
 
 // droppedRunPages is the length of the overflow run reference r points to,
 // as mdb_drop0 frees it: 0.9 reads mp_pages from the run's first page; 1.0
-// trusts op_pages. Either way the run must lie within the transaction's
-// pages.
+// trusts op_pages. Either way the run is checked with checkRun.
 func (t *Txn) droppedRunPages(r format.OverflowRef) (int, error) {
 	if t.l.Format == format.V09 {
 		return t.overflowRunPages(r.Pgno)
 	}
-	if r.Pages == 0 || r.Pgno+r.Pages < r.Pgno || r.Pgno+r.Pages > t.nextPgno {
+	return t.checkRun(r.Pgno, r.Pages)
+}
+
+// checkRun checks pages as the length of the overflow run at pgno and
+// returns it (rlmdb RwTxn::check_run). The run is MDB_CORRUPTED unless it
+// is not empty, ends within the transaction's pages, and ends within the
+// data file or was written by this transaction or an ancestor
+// (runWrittenOrInFile). The last check is needed because a damaged meta
+// page can claim far more pages than the file has, and a damaged run
+// length would then pass the second.
+func (t *Txn) checkRun(pgno, pages uint64) (int, error) {
+	end := pgno + pages
+	if pages == 0 || end < pgno || end > t.nextPgno || !t.runWrittenOrInFile(pgno, pages) {
 		return 0, format.Corrupted
 	}
-	return int(r.Pages), nil
+	if pages > math.MaxInt {
+		return 0, format.Corrupted
+	}
+	return int(pages), nil
+}
+
+// runWrittenOrInFile reports whether the run of pages pages at pgno can
+// exist (rlmdb TxnCore::run_written_or_in_file): this transaction or an
+// ancestor wrote it (it is a dirty buffer), or it ends within the data
+// file. A run read from the map was written to the file before its
+// snapshot was published, so a length past the end of the file is damage.
+func (t *Txn) runWrittenOrInFile(pgno, pages uint64) bool {
+	if t.dirtyBuf(pgno) != nil {
+		return true
+	}
+	end := pgno + pages
+	ps := uint64(t.pageSize)
+	if end < pgno || end > ^uint64(0)/ps {
+		return false
+	}
+	return t.dmap.WithinFile(end * ps)
 }
 
 // ovpageFree is mdb_ovpage_free: free the overflow run at pgno. A run
