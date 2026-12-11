@@ -480,7 +480,12 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
 * **FreeBSD, OpenBSD, NetBSD, DragonFly** (64-bit) follow rlmdb's BSD
   support and C LMDB's selection there, with cgo for the locks as on
   Linux. FreeBSD: Linux's robust process-shared mutexes in the lock file
-  (8 bytes there), `fdatasync`. OpenBSD, NetBSD, DragonFly: POSIX named
+  (8 bytes there), `fdatasync`, with two rare races of C's left as they
+  are (rlmdb `KNOWN_C_BUGS.md` rows 81 and 82: the kernel destroys the
+  mutexes with the lock file's last mapping, so a process that attached
+  while the last user closed fails its locks with `EINVAL` until it opens
+  again; libthr finds a mutex by its address, so a lock file later mapped
+  at the same address uses the old mutex). OpenBSD, NetBSD, DragonFly: POSIX named
   semaphores for LMDB 0.9 lock files, as on macOS (NetBSD's names are 14
   characters, as C's), and for LMDB 1.0 lock files the SysV semaphore set
   of C 1.0 (`semget(ftok(lockfile, 'M'))`), which tells the next writer

@@ -606,6 +606,11 @@ func TestPrevSnapshotWriterMustBeAlone(t *testing.T) {
 // commit (C 1.0 publishes the previous snapshot's txnid there: rlmdb row
 // 67). A handle that closes holding the lock leaves the latest snapshot to
 // the process that waited (row 70).
+//
+// On FreeBSD only the first part runs, as in rlmdb: in the others the
+// handle that closes is the last user of the lock file, the kernel then
+// destroys the mutexes, and the process that waited fails its first lock
+// with EINVAL, as C does (rlmdb KNOWN_C_BUGS.md row 81).
 func TestPrevSnapshotOthersWaitForTheFirstCommit(t *testing.T) {
 	requireLockFile(t)
 	// Write transactions begun by hand end on the thread that began them.
@@ -647,6 +652,11 @@ func TestPrevSnapshotOthersWaitForTheFirstCommit(t *testing.T) {
 			t.Fatal(a)
 		}
 		env.Close()
+		if runtime.GOOS == "freebsd" {
+			t.Logf("%v: skipped the handles that close while another process waits: "+
+				"the kernel destroys the mutexes with the last mapping (rlmdb KNOWN_C_BUGS.md row 81)", f)
+			continue
+		}
 
 		// A read-only handle that is alone keeps the lock until it is
 		// closed, and so does a writer that never commits. The process that
