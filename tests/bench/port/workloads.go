@@ -206,8 +206,12 @@ func resetDir(dir string) {
 
 // openEnv opens an environment as cbench does: 4 GiB map, 4 DBs, 126
 // readers. (lmdb-go always adds MDB_NOTLS; cbench uses C's default TLS
-// mode, rlmdb behaves like MDB_NOTLS.)
+// mode, rlmdb behaves like MDB_NOTLS.) MDB_WRITEMAP is added when the
+// driver asks for it (run.WriteMap, as cbench's open_env).
 func openEnv(dir string, flags uint) *lmdb.Env {
+	if run.WriteMap() {
+		flags |= lmdb.WriteMap
+	}
 	env, err := lmdb.NewEnv()
 	check(err)
 	check(env.SetMapSize(mapSize))

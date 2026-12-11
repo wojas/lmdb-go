@@ -11,6 +11,7 @@
 //	lmdb-bench [-n N] [-reps R] [-rounds K] [-only g1,g2] [-impl both|cgo|port] [-dir D]
 //	lmdb-bench -check-data [-n N] [-rlmdb-bench PATH]
 //	lmdb-bench -ab OLD [-impl port] ...   (A/B of two builds of this program)
+//	lmdb-bench -ab SELF -ab-writemap ...  (the port with MDB_WRITEMAP against without)
 //	lmdb-bench -worker <impl> <group> <dir> <n> <reps> <sync_commits>
 package main
 
@@ -59,6 +60,7 @@ type options struct {
 	checkData                    bool
 	rlmdbBench, cbench           string
 	ab                           string
+	writemap, abWritemap         bool
 }
 
 func main() {
@@ -99,6 +101,8 @@ func parseFlags() *options {
 	flag.StringVar(&o.rlmdbBench, "rlmdb-bench", "", "with -check-data: rlmdb's rlmdb-bench to compare with")
 	flag.StringVar(&o.cbench, "cbench", "", "with -check-data: rlmdb's cbench to compare with")
 	flag.StringVar(&o.ab, "ab", "", "A/B: compare this build (new) with another build of lmdb-bench (base), both as subprocesses")
+	flag.BoolVar(&o.writemap, "writemap", false, "open every environment with MDB_WRITEMAP, on every side (MDB_NOSYNC stays where the workloads use it)")
+	flag.BoolVar(&o.abWritemap, "ab-writemap", false, "with -ab: open the environments of the base side with MDB_WRITEMAP")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: lmdb-bench [options]\ngroups: %s\nimplementations in this binary:",
 			strings.Join(run.Groups, " "))
@@ -116,6 +120,17 @@ func parseFlags() *options {
 		usageExit("need -n >= 2000 and 1 <= -reps <= 64")
 	}
 	o.rounds = max(o.rounds, 1)
+	if o.abWritemap && o.ab == "" {
+		usageExit("-ab-writemap needs -ab")
+	}
+	// The workloads, here and in the workers, which inherit the
+	// environment, read the flag from run.WriteMapVar; cleared otherwise,
+	// so that a stray variable changes nothing (rlmdb-bench's driver).
+	if o.writemap {
+		_ = os.Setenv(run.WriteMapVar, "1")
+	} else {
+		_ = os.Unsetenv(run.WriteMapVar)
+	}
 	o.groups = strings.Split(*only, ",")
 	for _, g := range o.groups {
 		if !slices.Contains(run.Groups, g) {
@@ -127,7 +142,11 @@ func parseFlags() *options {
 
 // header is the first line of the table's caption.
 func header(o *options) string {
-	return fmt.Sprintf("n = %d, %d round(s) of %d timed reps after 1 warm-up", o.n, o.rounds, o.reps)
+	h := fmt.Sprintf("n = %d, %d round(s) of %d timed reps after 1 warm-up", o.n, o.rounds, o.reps)
+	if o.writemap {
+		h += ", MDB_WRITEMAP"
+	}
+	return h
 }
 
 // printInfo prints the report's head: the machine and the sides. The
@@ -236,7 +255,11 @@ func worker(args []string) int {
 	}
 	switch args[1] {
 	case "info":
-		fmt.Printf("INFO %s, %s\n", im.desc, runtime.Version())
+		wm := ""
+		if run.WriteMap() {
+			wm = ", MDB_WRITEMAP"
+		}
+		fmt.Printf("INFO %s, %s%s\n", im.desc, runtime.Version(), wm)
 		return 0
 	case "datacheck":
 		fmt.Printf("DATA %016x\n", data.Datacheck(num[0]))
@@ -253,10 +276,13 @@ func worker(args []string) int {
 	return 0
 }
 
-// sub runs a worker subprocess (argv, then args) and returns its stdout;
-// its stderr goes to ours.
-func sub(argv []string, args ...string) (string, error) {
+// sub runs a worker subprocess (argv, then args) with env added to our
+// environment and returns its stdout; its stderr goes to ours.
+func sub(argv, env []string, args ...string) (string, error) {
 	cmd := exec.Command(argv[0], append(slices.Clone(argv[1:]), args...)...)
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	return string(out), err
@@ -277,13 +303,17 @@ func runAB(o *options) int {
 	}
 	sides := [][]string{{o.ab, "-worker", imp}, {self, "-worker", imp}}
 	names := []string{"base", "new"}
+	envs := [][]string{nil, nil}
+	if o.abWritemap {
+		envs[0] = []string{run.WriteMapVar + "=1"}
+	}
 	if err := os.MkdirAll(o.dir, 0o755); err != nil {
 		fmt.Fprintf(os.Stderr, "lmdb-bench: %v\n", err)
 		return 1
 	}
 	var descs []string
 	for k, s := range sides {
-		info, err := sub(s, "info", o.dir, "2000", "1", "1")
+		info, err := sub(s, envs[k], "info", o.dir, "2000", "1", "1")
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "lmdb-bench: %s -worker %s info: %v\n", s[0], imp, err)
 			return 1
@@ -297,7 +327,7 @@ func runAB(o *options) int {
 			for _, k := range order(2, gi+round) {
 				dir := filepath.Join(o.dir, names[k]+"-"+group)
 				fmt.Fprintf(os.Stderr, "lmdb-bench: %s (%s) ...\n", group, names[k])
-				out, err := sub(sides[k], group, dir, strconv.Itoa(o.n), strconv.Itoa(o.reps), strconv.Itoa(o.syncCommits))
+				out, err := sub(sides[k], envs[k], group, dir, strconv.Itoa(o.n), strconv.Itoa(o.reps), strconv.Itoa(o.syncCommits))
 				_ = os.RemoveAll(dir)
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "lmdb-bench: the %s worker for %s failed: %v\n", names[k], group, err)
@@ -347,7 +377,7 @@ func checkData(o *options) int {
 	same := true
 	for _, c := range checks {
 		dir := filepath.Join(o.dir, "check-"+c.name)
-		out, err := sub(c.argv, "datacheck", dir, strconv.Itoa(o.n), "1", "1")
+		out, err := sub(c.argv, nil, "datacheck", dir, strconv.Itoa(o.n), "1", "1")
 		line := ""
 		sc := bufio.NewScanner(strings.NewReader(out))
 		for sc.Scan() {
