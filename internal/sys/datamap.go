@@ -15,6 +15,7 @@
 package sys
 
 import (
+	"math"
 	"runtime"
 	"sync/atomic"
 )
@@ -36,9 +37,13 @@ import (
 // number by their snapshot), and they are used while the read transaction
 // that pins the snapshot is alive. The two meta pages are rewritten under
 // readers; they are only read with ReadMeta, into a private copy, and Slice
-// refuses them. Damage that breaks MVCC itself (a free list naming a live
-// page, a forged lock file) makes a writer rewrite a page under a reader,
-// as in C; every access is still bounds-checked against the slice.
+// refuses them. Damage that breaks MVCC itself makes a writer rewrite a
+// page under a reader, as in C: a free list naming a live page, a forged
+// lock file, or a page referenced from two places (two trees, or two places
+// of one tree), which a writer frees through one reference and reuses
+// while the other still points at it; finding that would take a walk of
+// the whole database before every write, so it is not checked, as in C
+// and rlmdb. Every access is still bounds-checked against the slice.
 //
 // A DataMap is reference counted: the environment holds one reference
 // while the map is current, every transaction one while it runs, and the
@@ -87,6 +92,18 @@ func (m *DataMap) Slice(off, n int) ([]byte, bool) {
 		return nil, false
 	}
 	return m.data[off:end:end], true
+}
+
+// WithinFile reports whether the data file is at least end bytes long.
+// It checks lengths read from pages (an overflow run's), which must not
+// reach past the file (rlmdb DataMap::within_file, KNOWN_C_BUGS.md row
+// 78). Like Slice it compares with the size last seen and looks at the
+// file again only when end lies past that size.
+func (m *DataMap) WithinFile(end uint64) bool {
+	if end <= uint64(m.knownSize.Load()) {
+		return true
+	}
+	return end <= math.MaxInt && m.refreshSize(int(end))
 }
 
 // refreshSize re-reads the size the map can show (the file's, see

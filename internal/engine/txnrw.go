@@ -628,7 +628,7 @@ func (t *Txn) pageNotDirtyHere(pgno uint64) (format.Page, error) {
 	if b, _ := t.locateIn(pgno, false); b != nil {
 		return pageOf(b[:t.pageSize], t.l)
 	}
-	return t.mappedPage(pgno)
+	return t.mappedPageToWrite(pgno)
 }
 
 // dataLocBytes is the data of the node under cursor c (after a put, the

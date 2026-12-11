@@ -108,9 +108,9 @@ type Layout struct {
 	// largest key with the page. 0.9 creates environments with the OS page
 	// size only (4 KiB or more everywhere) but opens any page size, and its
 	// largest key is the constant MDB_MAXKEYSIZE (511): below 2 KiB a node
-	// with such a key no longer fits me_nodemax and a P_LEAF2 page holds a
-	// single such item, so C writes past its pages (rlmdb KNOWN_C_BUGS.md
-	// row 48). Smaller 0.9 pages are refused.
+	// with such a key no longer fits me_nodemax and a P_LEAF2 page cannot
+	// hold two such items, so C writes past its pages (rlmdb
+	// KNOWN_C_BUGS.md row 48). Smaller 0.9 pages are refused.
 	MinPageSize int
 	// DBNameNUL: the key of a named database includes the name's
 	// terminating NUL (1.0).

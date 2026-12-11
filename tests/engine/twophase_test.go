@@ -43,8 +43,8 @@ import (
 // transaction, cursor moves, a cleared database. With v10 (C 1.0, which
 // has two-phase commit), also a prepared transaction that is aborted (ta),
 // a commit rolled back (rb:0) and a rollback refused (rb:1). No
-// transaction ended by tp is empty (C 1.0's commit then fails, rlmdb
-// KNOWN_C_BUGS.md row 61). rlmdb's differential::two_phase_script.
+// transaction ended by tp is empty: after an empty prepare, C 1.0's commit
+// fails (rlmdb KNOWN_C_BUGS.md row 61). rlmdb's differential::two_phase_script.
 func twoPhaseScript(v10 bool) []string {
 	key := func(i int) string { return hexs([]byte(fmt.Sprintf("k%05d", i))) }
 	val := func(i, n int) string { return hexs(bytes.Repeat([]byte{'a' + byte(i%26)}, n)) }

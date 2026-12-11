@@ -610,6 +610,7 @@ func (t *Txn) page(pgno uint64) (format.Page, error) {
 		if b := t.dirtyBuf(pgno); b != nil {
 			return pageOf(b[:t.pageSize], t.l)
 		}
+		return t.mappedPageToWrite(pgno)
 	}
 	return t.mappedPage(pgno)
 }
@@ -635,6 +636,22 @@ func (t *Txn) mappedPage(pgno uint64) (format.Page, error) {
 		return format.Page{}, format.PageNotFound
 	}
 	return format.Page{B: b, L: t.l}, nil
+}
+
+// mappedPageToWrite is mappedPage for a write transaction (rlmdb
+// TxnCore::mapped_page_to_write): the page must carry its own number in
+// its header (mp_pgno), else the result is MDB_CORRUPTED. Every page a
+// writer leaves in the file carries its own number, and a write cursor
+// takes a page's number from the header, as C's mdb_page_touch does: with
+// a damaged header the writer would copy and free the page the header
+// names, not the page the tree references (rlmdb KNOWN_C_BUGS.md row 79).
+// Read transactions do not use the header's number and are not checked.
+func (t *Txn) mappedPageToWrite(pgno uint64) (format.Page, error) {
+	p, err := t.mappedPage(pgno)
+	if err == nil && p.Pgno() != pgno {
+		return format.Page{}, format.Corrupted
+	}
+	return p, err
 }
 
 // overflowData is the data of an F_BIGDATA node: n bytes right after the
@@ -674,8 +691,8 @@ func (t *Txn) overflowData(pgno uint64, n int) ([]byte, error) {
 
 // Get is mdb_get: the value stored under key, or MDB_NOTFOUND. For
 // DUPSORT databases, the first data item of the key. In a write
-// transaction the value may live in a dirty page and is valid until the
-// next change.
+// transaction the value is valid only until the next change in it (it may
+// live in a dirty page).
 func (t *Txn) Get(dbi DBI, key []byte) ([]byte, error) {
 	if err := t.usable(); err != nil {
 		return nil, err

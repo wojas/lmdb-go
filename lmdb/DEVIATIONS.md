@@ -230,8 +230,9 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   environment there, txnid 0.
 * **0.9 pages below 2 KiB.** A 0.9 data file of pages below 2 KiB is
   refused with `MDB_INVALID`, read-write and read-only (rlmdb row 48). C and
-  v1 open it (no 0.9 writer makes one; 511-byte keys and `DupFixed` items
-  do not fit its pages, and C writes past them). LMDB 1.0 files keep their
+  v1 open it (no 0.9 writer makes one; 511-byte keys do not fit its
+  nodes, a `DupFixed` page cannot hold two 511-byte items, and C writes
+  past its pages). LMDB 1.0 files keep their
   range from 256 bytes.
 * **Damaged files, more of them refused.** A transaction on a snapshot
   whose last page is below the meta pages, or the largest page number,
@@ -244,7 +245,12 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   the one before; `Txn.Drop` fails once its walk has visited, or its free
   list holds, more pages than the snapshot has; and a commit whose free
   list names a page twice fails. C and v1 walk such a tree for hours and
-  commit such a free list. Sound files see no difference.
+  commit such a free list. A delete, overwrite or drop of a value on
+  overflow pages fails with `MDB_CORRUPTED` when the run's length reaches
+  past the end of the data file (rlmdb row 78; C puts that many pages on
+  the free list), and a write transaction refuses a page whose header
+  names another page number (rlmdb row 79; C frees the page the header
+  names). Sound files see no difference.
 * **`Open` while the last user closes.** Where the last user of an
   environment removes its semaphores (macOS; OpenBSD, NetBSD and DragonFly),
   an `Open` that finds them gone starts again with the exclusive probe, up
@@ -253,6 +259,15 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   with the last user's handles, which it closes before it releases the
   lock file: an `Open` that finds them gone starts again the same way,
   where C fails with `ERROR_FILE_NOT_FOUND`.
+* **A lock file that is not one.** The first opener of an environment
+  sets up the lock file (`lock.mdb`, or the `-lock` file with
+  `NoSubdir`) only if it is empty, starts with the lock file's magic (of
+  either format) or is all zeros as far as the header goes; any other
+  file, for example one that `lock.mdb` is a symlink to by mistake, makes
+  `Open` fail with `MDB_INVALID`, read-write and read-only, and is left as
+  it is. C and v1 truncate it to the size of the reader table and write a
+  lock header over its start (rlmdb row 80). A symlink to a lock file
+  works as before.
 * **At most 1,048,576 named databases and reader slots.**
   `SetMaxDBs` and `SetMaxReaders` beyond 1,048,576 (`1 << 20`) are
   `EINVAL`. C and v1 take any count (v1 one that fits C's `unsigned
@@ -469,7 +484,12 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
 * **FreeBSD, OpenBSD, NetBSD, DragonFly** (64-bit) follow rlmdb's BSD
   support and C LMDB's selection there, with cgo for the locks as on
   Linux. FreeBSD: Linux's robust process-shared mutexes in the lock file
-  (8 bytes there), `fdatasync`. OpenBSD, NetBSD, DragonFly: POSIX named
+  (8 bytes there), `fdatasync`, with two rare races of C's left as they
+  are (rlmdb `KNOWN_C_BUGS.md` rows 81 and 82: the kernel destroys the
+  mutexes with the lock file's last mapping, so a process that attached
+  while the last user closed fails its locks with `EINVAL` until it opens
+  again; libthr finds a mutex by its address, so a lock file later mapped
+  at the same address uses the old mutex). OpenBSD, NetBSD, DragonFly: POSIX named
   semaphores for LMDB 0.9 lock files, as on macOS (NetBSD's names are 14
   characters, as C's), and for LMDB 1.0 lock files the SysV semaphore set
   of C 1.0 (`semget(ftok(lockfile, 'M'))`), which tells the next writer

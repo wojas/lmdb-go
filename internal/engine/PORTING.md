@@ -582,7 +582,19 @@ counts of the API's hot paths are pinned by `lmdb/alloc_test.go`.
     snapshot, and overwrote its pages
     (`TestIncrLoadOfAnOlderHistoryKeepsReadersSafe`). mdb_find_oldest
     never returns more than the snapshot, so the bound changes nothing
-    else. To be reported to rlmdb.
+    else. rlmdb fixed it in `ed965a9a` the other way: the NoLock handles
+    of a file share the value (`LocalShared::pg_oldest`) and the load
+    resets it. The bound is kept (it covers the case without sharing
+    anything); rlmdb's test passes with it
+    (`TestIncrLoadBackToAnOlderSnapshotKeepsItsReadersPages`).
+* rlmdb's ledger rows 78 to 83, here (the sync to `a790e921`, "engine
+  fixes, locks, tests" below): row 78 (`Txn.checkRun`: an overflow run
+  read from the file ends within the file; on Windows the check adds
+  nothing, as in rlmdb), row 79 (`Txn.mappedPageToWrite`), row 80
+  (`lockfile.mayInitialise`), rows 81 and 82 (FreeBSD's libthr mutexes:
+  C's behaviour, kept, the tests skip as rlmdb's), row 83 (the C
+  oracles' patch on Windows; the port's compacting copy has no writer
+  thread). Rows 84 to 86 are `MDB_WRITEMAP`'s.
 * Every KNOWN_C_BUGS.md decision of rlmdb is kept as rlmdb implements it
   (the differential test exercises the cursor-state ones with rlmdb's
   repairs of C's side).
@@ -784,6 +796,33 @@ say so.
 | `8530349` | every Apple system | lock-file branch |
 | `a9c055d` | illumos and Solaris | lock-file branch |
 | `300f36d`, `43125f6` | rlmdb's interop tool time limits, the tools' binary names | not applicable (the tests here run `rtools`, whose name stays) |
+
+## Sync with rlmdb `bd52132..a790e921`: engine fixes, locks, tests
+
+Branch `t3/port-engine-lock-fixes`: rlmdb's engine fixes, the lock-file
+fix, the fork fixes, the FreeBSD and oracle rows and the corrected
+comments of the range. `MDB_WRITEMAP` (`6ef66562` and its follow-ups,
+rows 84 to 86) and the write-cursor stepping and C API safety commits are
+other branches'.
+
+| rlmdb | what | here |
+|---|---|---|
+| `67756bff`, `9ddcc2e9` | an overflow run read from the file must end within the file, unless this transaction or an ancestor wrote it (row 78); the test skipped on Windows | ported (`Txn.checkRun`, `runWrittenOrInFile`, `sys.DataMap.WithinFile`; `TestOverflowRunsPastTheFileEnd`, skipped on Windows as in rlmdb) |
+| `725d8426` | a write transaction refuses a mapped page whose header names another page (row 79) | ported (`Txn.mappedPageToWrite`, from `Txn.page` in a write transaction and `pageNotDirtyHere`; `cleanPage` unchecked as rlmdb's `clean_page`; `TestPageHeaderNamesAnotherPage`) |
+| `a817bc83` | docs: a page referenced from two places is one more damage that breaks MVCC | ported (`sys.DataMap`'s comment, the one list of these cases here) |
+| `b822082c` | the exclusive opener sets up the lock file only if it is empty, starts with the magic (either format) or is zeros as far as the header goes; anything else is `MDB_INVALID`, unchanged (row 80) | ported (`lockfile.mayInitialise` in `setup`, before the file is extended; `lmdb` `TestLockFileThatIsNotOne`, rlmdb's cases for both formats, read-write and read-only, symlinks on Unix; `lmdb/DEVIATIONS.md`) |
+| `0ce7b9af` | the incremental load records its meta pages as written when it writes the first, so a failed later write or last sync still publishes the snapshot the file holds; that sync honours `fail_next_meta_sync` | ported (`heldMetas.commit` sets `loaded.metas` before each write and calls `injectedMetaSyncError` after the last sync; `TestIncrFailedSyncAfterTheMetaPagesStillPublishesThem`, which fails without the change) |
+| `ed965a9a` | the NoLock handles of a file share the oldest-reader cache (`me_pgoldest`), which a load resets, so another handle's writer does not reuse pages a reader of an older loaded snapshot sees | already there in another form (found by this port: `beginWrite` bounds the value by the snapshot the writer begins from; the ledger above); rlmdb's test ported (`TestIncrLoadBackToAnOlderSnapshotKeepsItsReadersPages`); it and `TestIncrLoadOfAnOlderHistoryKeepsReadersSafe` fail without the bound |
+| `5a10cd09`, `0109eaff`, `6af347ad`, `a092a70b` | a forked child that closes an inherited environment clears only its own reader slots (C's `getpid()` at the close, not the opener's pid) and leaves `mti_txnid` alone with `MDB_PREVSNAPSHOT`; tests and docs of a child that closes and opens again | not applicable: a Go program cannot fork and go on running Go code (the runtime's other threads do not survive `fork`; `syscall.ForkExec`, which `os/exec` uses, makes only raw system calls in the child before `exec`, never this package's code), so the process that closes is always the one that opened, and `Region.Close`'s comparison with the opener's pid is C's `getpid()` there |
+| `c9c60e0a` | FreeBSD: the steps in which a process waits to open while a holder with `MDB_PREVSNAPSHOT` closes are skipped (rows 81 and 82, "Ported": C's behaviour kept) | mirrored: `lmdb` `TestPrevSnapshotOthersWaitForTheFirstCommit` runs only its first part on FreeBSD, `tests/lockfile` `TestPrevSnapshotCWaitsForTheFirstCommit` its later parts only on Linux; rows 81 and 82 hold here as in rlmdb (the same libthr mutexes through cgo, no workaround); `lmdb/DEVIATIONS.md`'s FreeBSD entry names them. Not run on FreeBSD here (no VM for this branch) |
+| `dba05305` | the C oracles carry a patch on Windows, 0.9 (`patches/0.9/0001`) and 1.0 (`patches/1.0/0004`), for the compacting copy's lost wake-up (row 83: both threads wait on one auto-reset event; `mdb_copy -c` and `cpeer copy --compact` could hang for ever) | the oracles build from rlmdb's tree, where the patches are applied, so `scripts/build-c-oracles.sh`, `scripts/build-c-writeops.sh` and `tests/cmd/build-c-oracles` need no change; `AGENTS.md` describes the 0.9 patch. The port's compacting copy (`copy.go`) has no writer thread, as rlmdb's. No test here skipped or worked around the hang. To be rerun on Windows with the oracles rebuilt from `a790e921` (`WINDOWS_ORACLES=1`): `tests/engine` (the compacting copies against `mdb_copy -c`), `tests/lockfile` and the interop matrix with the Go peer |
+| rows 41 and 57 of `KNOWN_C_BUGS.md` (text changed in `6ef66562` and the merges of `t3/implement-writemap`) | both rows now also describe `MDB_WRITEMAP`: a failed meta sync writes the old txnid back through the map (row 41), and C's `ftruncate` to the map size with the flag on Unix, which rlmdb does not port (row 57) | no change on this branch: the rows' decisions without the flag are unchanged and hold here as before (`commit.go`, `Env.extendForMap`); their `MDB_WRITEMAP` parts belong to the `MDB_WRITEMAP` port |
+| `4f9fc13d` | CI: the whole test suite on FreeBSD and OpenBSD, weekly; `COMPATIBILITY.md`, `docs/DETAILS.md` | not applicable (rlmdb's CI and docs; no CI here, and the BSD VMs are used by hand) |
+| `174b8bdf` | rlmdb-capi's test compares the `EPERM` and `EDEADLK` texts with the system's `strerror` (illumos says "Not owner") | not applicable: no test here compares the text of a system error (`lmdb` `Errno.Error` gives Go's `syscall.Errno` text for codes that are not LMDB's) |
+| `d4c789b5` | interop: `ps -ww` on OpenBSD, `s`, `args` and `pargs -l` on illumos for the report of a hung peer | not applicable (rlmdb's interop harness; the tests here report a hung peer by its output and the test's timeout) |
+| `9096439e` | rlmdb-capi's misuse test: integer keys of odd sizes on big-endian hosts, the thread-exit case skipped under QEMU (`INTEROP_NO_ROBUST_MUTEX`, which `linux-test.sh` sets) | not applicable: C API tests (the C API safety port is another branch's); `scripts/linux-test.sh` here already sets `LMDB_TEST_NO_ROBUST_MUTEX` under QEMU, and the owner-death tests skip with it |
+| `02b1a290` to `70405ffa` (with `c1d08cba`, rlmdb's `AGENTS.md`), `0113592d` | comments rewritten in plain language, context restored | not ported (wording only); the rewrites of the `MDB_WRITEMAP`, write-cursor and C API safety comments are those branches' |
+| `a3be356f`, `4a0d810c`, `24a4e054` | comments that the rewrite got wrong or that were out of date | the same wrong facts fixed here: in a write transaction every value `Txn.Get` returns is valid only until the next change, not only one on a dirty page (`txn.go`); a `P_LEAF2` page of a 0.9 file below 2 KiB cannot hold two 511-byte items (`format.Layout.MinPageSize`, `TestSmall09PagesAreRefused`, `lmdb/DEVIATIONS.md`); C 1.0's commit fails after an empty prepare (`tests/engine` `twoPhaseScript`); the shared locks outlive their last user wherever they are mutexes in the lock file, not only on Linux (`tests/lockfile` `mutexesOutliveLastUser`). The others name code that is not ported (rlmdb-capi, the interop harness, the tools, rlmdb's own tests) or were already right here (`seekLast`, the cursors of an ancestor through a nested transaction, `MDB_PREVSNAPSHOT` accepted, row 32 for `MDB_APPENDDUP`) |
 
 ## Two-phase commit: rlmdb `328d805`, `49dc0d6` (ahead of the sync point)
 

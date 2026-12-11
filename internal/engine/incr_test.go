@@ -1491,3 +1491,98 @@ func TestIncrLoadOfAnOlderHistoryKeepsReadersSafe(t *testing.T) {
 	}
 	mustAudit(t, b)
 }
+
+// TestIncrFailedSyncAfterTheMetaPagesStillPublishesThem (rlmdb 0ce7b9af): a
+// load whose meta pages reached the file but whose last sync failed
+// returns the error, and still publishes the snapshot the file now holds:
+// the handle's next transactions build on the loaded txnid, not the old
+// one.
+func TestIncrFailedSyncAfterTheMetaPagesStillPublishesThem(t *testing.T) {
+	dir := t.TempDir()
+	inc := incrMakeIncrement(t, dir, 10)
+	path := incrCopyFile(t, inc.base, dir, "target")
+	env := incrReopen(t, path, 0)
+	defer env.Close()
+	if got := lastTxnID(t, env); got != inc.baseTxnID {
+		t.Fatalf("last txnid %d, want %d", got, inc.baseTxnID)
+	}
+	env.FailNextMetaSync(syscall.EIO)
+	wantErr(t, incrLoad(env, inc.dump), syscall.EIO)
+	if !samePages(dataOf(t, path), dataOf(t, inc.src)) {
+		t.Fatal("the loaded file differs from the source")
+	}
+	if got := lastTxnID(t, env); got != inc.txnid {
+		t.Fatalf("last txnid %d, want %d", got, inc.txnid)
+	}
+	r, err := env.BeginTxn(nil, format.ReadOnly)
+	must(t, err)
+	if r.ID() != inc.txnid {
+		t.Fatalf("read transaction %d, want %d", r.ID(), inc.txnid)
+	}
+	r.Abort()
+	w := beginW(t, env)
+	if w.ID() != inc.txnid+1 {
+		t.Fatalf("write transaction %d, want %d", w.ID(), inc.txnid+1)
+	}
+	must(t, w.Put(MainDBI, []byte("after"), []byte("load"), 0))
+	must(t, w.Commit())
+	if got := lastTxnID(t, env); got != inc.txnid+1 {
+		t.Fatalf("last txnid %d, want %d", got, inc.txnid+1)
+	}
+}
+
+// TestIncrLoadBackToAnOlderSnapshotKeepsItsReadersPages (rlmdb ed965a9a,
+// a_load_back_to_an_older_snapshot_keeps_its_readers_pages): handle b
+// writes up to a high txnid, so its writer remembers a high oldest reader
+// (me_pgoldest); handle a, NoLock on the same file, then loads a full dump
+// taken at a low txnid, and a reader pins that snapshot. b's writes must
+// not hand out the pages of the reader's value. rlmdb shares the value
+// between the NoLock handles of a file and the load resets it; here
+// beginWrite bounds it by the snapshot the writer begins from (see
+// TestIncrLoadOfAnOlderHistoryKeepsReadersSafe).
+func TestIncrLoadBackToAnOlderSnapshotKeepsItsReadersPages(t *testing.T) {
+	const size = 20000
+	path := incrMkdir(t, t.TempDir(), "env")
+	a := incrOpen(t, path, 4096, format.NoLock)
+	b := incrReopen(t, path, format.NoLock)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	put := func(env *Env, x byte) {
+		t.Helper()
+		w := beginW(t, env)
+		must(t, w.Put(MainDBI, []byte("big"), bytes.Repeat([]byte{x}, size), 0))
+		must(t, w.Commit())
+	}
+	for x := byte(1); x <= 4; x++ {
+		put(a, x)
+	}
+	old := lastTxnID(t, a)
+	full := incrDump(t, a, 0)
+	for x := byte(5); x <= 30; x++ {
+		put(b, x)
+	}
+	if got := lastTxnID(t, b); got <= old+20 {
+		t.Fatalf("last txnid %d after the writes, from %d", got, old)
+	}
+
+	must(t, incrLoad(a, full))
+	r := beginR(t, b)
+	defer r.Abort()
+	if r.ID() != old {
+		t.Fatalf("read at %d, want %d", r.ID(), old)
+	}
+	seen, err := r.Get(MainDBI, []byte("big"))
+	must(t, err)
+	unchanged := func() bool {
+		return len(seen) == size && bytes.Count(seen, []byte{4}) == size
+	}
+	if !unchanged() {
+		t.Fatal("the reader does not see the loaded value")
+	}
+	for x := byte(100); x < 110; x++ {
+		put(b, x)
+		if !unchanged() {
+			t.Fatalf("changed by the write of %d", x)
+		}
+	}
+}
