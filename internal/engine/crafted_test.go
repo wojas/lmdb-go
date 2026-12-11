@@ -107,91 +107,98 @@ func TestOverflowRunsPastTheFileEnd(t *testing.T) {
 		// than the damaged meta page claims, so the check cannot fire.
 		t.Skip("the file covers the claimed pages on Windows")
 	}
-	forFormats(t, func(t *testing.T, fm format.Format) {
-		dir := t.TempDir()
-		env, err := Open(dir, Options{Format: fm, MapSize: 64 << 20, Flags: format.NoLock | format.NoSync})
+	for _, c := range []struct {
+		fm format.Format
+		ps int // 0: the OS page size
+	}{{format.V09, 0}, {format.V10, 0}, {format.V10, 4096}} {
+		t.Run(fmt.Sprintf("%v/%d", c.fm, c.ps), func(t *testing.T) { overflowRunsPastTheFileEnd(t, c.fm, c.ps) })
+	}
+}
+
+// overflowRunsPastTheFileEnd is TestOverflowRunsPastTheFileEnd for one
+// format and page size.
+func overflowRunsPastTheFileEnd(t *testing.T, fm format.Format, pageSize int) {
+	dir := t.TempDir()
+	env, err := Open(dir, Options{Format: fm, PageSize: pageSize, MapSize: 64 << 20, Flags: format.NoLock | format.NoSync})
+	must(t, err)
+	ps := env.PageSize()
+	txn := beginW(t, env)
+	var bigKeys [][]byte
+	for i := 0; i < 200; i++ {
+		k := []byte(fmt.Sprintf("key%04d", i))
+		v := bytes.Repeat([]byte{byte(i)}, 1+i%50)
+		if i%20 == 0 {
+			v = bytes.Repeat([]byte{byte(i)}, 3*ps+i)
+			bigKeys = append(bigKeys, k)
+		}
+		must(t, txn.Put(MainDBI, k, v, 0))
+	}
+	must(t, txn.Commit())
+	env.Close()
+	base, err := os.ReadFile(filepath.Join(dir, "data.mdb"))
+	must(t, err)
+
+	const extra = 4096
+	damaged := func(runs bool) string {
+		img := craftedImage{bytes.Clone(base), ps, fm.Layout()}
+		last := uint64(img.npages()-1) + extra
+		for m := 0; m < format.NumMetas; m++ {
+			format.Put64(img.buf, img.metaField(m, format.MetaLastPgno), last)
+		}
+		if runs {
+			// Both are found before either is damaged: the walk steps
+			// over runs by their lengths.
+			r, refs := img.overflowRuns(), img.bigDataRefs()
+			if len(r) != len(bigKeys) || len(refs) != len(bigKeys) {
+				t.Fatalf("%d overflow runs and %d references, want %d", len(r), len(refs), len(bigKeys))
+			}
+			for _, pg := range r {
+				format.Put32(img.buf, pg*ps+img.l.PagesOffset(), extra/2)
+			}
+			if fm == format.V10 {
+				for _, off := range refs {
+					// MDB_ovpage{op_pgno, op_txnid, op_pages}.
+					format.Put64(img.buf, off+16, extra/2)
+				}
+			}
+		}
+		return writeCrafted(t, img.buf)
+	}
+	// Room for the claimed pages and the transaction's own.
+	open := func(dir string) *Env {
+		env, err := Open(dir, Options{
+			MapSize: int64(2 * (len(base) + extra*ps)),
+			MaxDBs:  16,
+			Flags:   format.NoLock | format.NoSync,
+		})
 		must(t, err)
-		ps := env.PageSize()
-		txn := beginW(t, env)
-		var bigKeys [][]byte
-		for i := 0; i < 200; i++ {
-			k := []byte(fmt.Sprintf("key%04d", i))
-			v := bytes.Repeat([]byte{byte(i)}, 1+i%50)
-			if i%20 == 0 {
-				v = bytes.Repeat([]byte{byte(i)}, 3*ps+i)
-				bigKeys = append(bigKeys, k)
-			}
-			must(t, txn.Put(MainDBI, k, v, 0))
+		t.Cleanup(func() { env.Close() })
+		if env.Format() != fm {
+			t.Fatalf("format %v, want %v", env.Format(), fm)
 		}
-		must(t, txn.Commit())
-		env.Close()
-		base, err := os.ReadFile(filepath.Join(dir, "data.mdb"))
-		must(t, err)
+		return env
+	}
 
-		const extra = 4096
-		damaged := func(runs bool) string {
-			img := craftedImage{bytes.Clone(base), ps, fm.Layout()}
-			last := uint64(img.npages()-1) + extra
-			for m := 0; m < format.NumMetas; m++ {
-				format.Put64(img.buf, img.metaField(m, format.MetaLastPgno), last)
-			}
-			if runs {
-				r := img.overflowRuns()
-				if len(r) != len(bigKeys) {
-					t.Fatalf("%d overflow runs, want %d", len(r), len(bigKeys))
-				}
-				for _, pg := range r {
-					format.Put32(img.buf, pg*ps+img.l.PagesOffset(), extra/2)
-				}
-				if fm == format.V10 {
-					refs := img.bigDataRefs()
-					if len(refs) != len(bigKeys) {
-						t.Fatalf("%d overflow references, want %d", len(refs), len(bigKeys))
-					}
-					for _, off := range refs {
-						// MDB_ovpage{op_pgno, op_txnid, op_pages}.
-						format.Put64(img.buf, off+16, extra/2)
-					}
-				}
-			}
-			return writeCrafted(t, img.buf)
-		}
-		// Room for the claimed pages and the transaction's own.
-		open := func(dir string) *Env {
-			env, err := Open(dir, Options{
-				MapSize: int64(2 * (len(base) + extra*ps)),
-				MaxDBs:  16,
-				Flags:   format.NoLock | format.NoSync,
-			})
-			must(t, err)
-			t.Cleanup(func() { env.Close() })
-			if env.Format() != fm {
-				t.Fatalf("format %v, want %v", env.Format(), fm)
-			}
-			return env
-		}
+	// The meta pages alone: the runs are intact and end within the
+	// file, so a delete and a drop work.
+	env = open(damaged(false))
+	txn = beginW(t, env)
+	must(t, txn.Del(MainDBI, bigKeys[0], nil))
+	must(t, txn.Drop(MainDBI, false))
+	txn.Abort()
+	env.Close()
 
-		// The meta pages alone: the runs are intact and end within the
-		// file, so a delete and a drop work.
-		env = open(damaged(false))
-		txn = beginW(t, env)
-		must(t, txn.Del(MainDBI, bigKeys[0], nil))
-		must(t, txn.Drop(MainDBI, false))
-		txn.Abort()
-		env.Close()
-
-		// And runs that reach past the end of the file.
-		env = open(damaged(true))
-		txn = beginW(t, env)
-		must(t, wantCorrupted("del", txn.Del(MainDBI, bigKeys[0], nil)))
-		txn.Abort()
-		txn = beginW(t, env)
-		must(t, wantCorrupted("drop (empty)", txn.Drop(MainDBI, false)))
-		txn.Abort()
-		txn = beginW(t, env)
-		must(t, wantCorrupted("drop (delete)", txn.Drop(MainDBI, true)))
-		txn.Abort()
-	})
+	// And runs that reach past the end of the file.
+	env = open(damaged(true))
+	txn = beginW(t, env)
+	must(t, wantCorrupted("del", txn.Del(MainDBI, bigKeys[0], nil)))
+	txn.Abort()
+	txn = beginW(t, env)
+	must(t, wantCorrupted("drop (empty)", txn.Drop(MainDBI, false)))
+	txn.Abort()
+	txn = beginW(t, env)
+	must(t, wantCorrupted("drop (delete)", txn.Drop(MainDBI, true)))
+	txn.Abort()
 }
 
 // A write transaction refuses a page whose header names another page
