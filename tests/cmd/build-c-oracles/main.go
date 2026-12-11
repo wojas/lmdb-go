@@ -9,8 +9,9 @@
 // the interop peer cpeer, the C tools mdb_stat, mdb_dump, mdb_load and
 // mdb_copy (and for 1.0 mdb_drop), layout_dump, the write-differential
 // script runner writeops,
-// and writeops10_ndebug (writeops against a 1.0 library built with
-// -DNDEBUG, rlmdb KNOWN_C_BUGS.md row 37). The output directory then serves
+// and writeops10_ndebug and cpeer10_ndebug (writeops and cpeer against a
+// 1.0 library built with -DNDEBUG, rlmdb KNOWN_C_BUGS.md rows 37 and 84).
+// The output directory then serves
 // as LMDB_ORACLE_BIN (tests/lockfile) and RLMDB_BIN (tests/engine).
 //
 // Usage (in the tests module):
@@ -156,6 +157,13 @@ func (b *builder) run() error {
 		if len(lib) != len(r.lib) {
 			break
 		}
+		// For 1.0 also mdb.c without assertions, for writeops10_ndebug and
+		// cpeer10_ndebug: the library with it in place of mdb.o.
+		var ndebugLib []string
+		if r.tag == "10" {
+			ndebug := b.objects(r, "lib_ndebug", r.dir, []string{"mdb.c"}, false, []string{"-DNDEBUG"}, sem)
+			ndebugLib = append(ndebug, lib[1:]...)
+		}
 		for _, t := range r.tools {
 			wg.Add(1)
 			go func() {
@@ -169,6 +177,9 @@ func (b *builder) run() error {
 			defer wg.Done()
 			objs := b.objects(r, "cpeer", peer, peerSources, true, nil, sem)
 			b.link("cpeer"+r.suffix, append(objs, lib...), r.libs, sem)
+			if ndebugLib != nil {
+				b.link("cpeer10_ndebug", append(objs, ndebugLib...), r.libs, sem)
+			}
 		}()
 		wg.Add(1)
 		go func() {
@@ -182,12 +193,11 @@ func (b *builder) run() error {
 			defer wg.Done()
 			objs := b.objects(r, "writeops", filepath.Dir(writeops), []string{filepath.Base(writeops)}, true, nil, sem)
 			b.link("writeops"+r.suffix, append(objs, lib...), r.libs, sem)
-			if r.tag != "10" {
+			if ndebugLib == nil {
 				return
 			}
 			// writeops10_ndebug: only mdb.c without assertions.
-			ndebug := b.objects(r, "lib_ndebug", r.dir, []string{"mdb.c"}, false, []string{"-DNDEBUG"}, sem)
-			b.link("writeops10_ndebug", append(append(objs, ndebug...), lib[1:]...), r.libs, sem)
+			b.link("writeops10_ndebug", append(objs, ndebugLib...), r.libs, sem)
 		}()
 	}
 	wg.Wait()

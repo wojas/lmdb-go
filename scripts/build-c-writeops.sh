@@ -5,9 +5,10 @@
 # mdb_stat, each against C LMDB 0.9 and C LMDB 1.0 (names *10; for 1.0
 # also mdb_load10 and mdb_drop10, which 1.0's incremental backups are
 # tested with), as rlmdb's
-# interop/build.rs builds them, plus writeops10_ndebug (writeops against a
-# 1.0 library built with -DNDEBUG, for the one test on which C 1.0's
-# assertions abort: rlmdb KNOWN_C_BUGS.md row 37). The C sources are the ones
+# interop/build.rs builds them, plus writeops10_ndebug and cpeer10_ndebug
+# (writeops and cpeer against a 1.0 library built with -DNDEBUG, for the
+# tests on which C 1.0's assertions abort: rlmdb KNOWN_C_BUGS.md rows 37
+# and 84). The C sources are the ones
 # rlmdb vendors: tests/lmdb-c/0.9 (LMDB 0.9.37) and tests/lmdb-c/1.0 (LMDB
 # 1.0.3; see tests/lmdb-c/README.md there).
 #
@@ -73,4 +74,6 @@ done
 # writeops10_ndebug: only mdb.c without assertions, as interop/build.rs.
 $cc $cflags -DNDEBUG -I"$l10" -c "$l10/mdb.c" -o "$obj/mdb.o"
 $cc $cflags -I"$l10" -o "$out/writeops10_ndebug" "$writeops" "$obj/mdb.o" "$l10/midl.c" "$l10/module.c" -ldl
+# shellcheck disable=SC2086
+$cc $cflags -I"$l10" -I"$peer" -o "$out/cpeer10_ndebug" $peer_srcs "$obj/mdb.o" "$l10/midl.c" "$l10/module.c" -ldl
 echo "built in $out"
