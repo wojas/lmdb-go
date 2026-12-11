@@ -348,7 +348,8 @@ func operr(op string, err error) error {
 	if errors.Is(err, errNoSharedLocks) {
 		return ErrNoSharedLocking
 	}
-	if errors.Is(err, engine.ErrWriterUnlock) && errors.Is(err, errNotOwner) {
+	if errors.Is(err, engine.ErrOtherThread) ||
+		errors.Is(err, engine.ErrWriterUnlock) && errors.Is(err, errNotOwner) {
 		return &txnThreadError{errno: errNotOwner}
 	}
 	// A system error the os package wrapped: its errno, as above. (On

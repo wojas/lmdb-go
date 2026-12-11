@@ -356,6 +356,15 @@ func (r *Region) UnlockWriter() error {
 	return nil
 }
 
+// WriterBelongsToThread reports whether the writer lock belongs to the OS
+// thread that took it, so that no other thread can release it: the robust
+// pthread mutexes of Linux, FreeBSD, illumos and Solaris and the named
+// mutexes of Windows; not the semaphores of macOS and the other BSDs, nor
+// Android's mutex, which is not robust and which any thread unlocks. The
+// engine then refuses to end a write transaction on another thread
+// (internal/engine/thread.go), as rlmdb's C API does (rlmdb eec91392).
+func (r *Region) WriterBelongsToThread() bool { return writerBelongsToThread(r.layout) }
+
 // TxnID is mti_txnid: the last committed transaction.
 func (r *Region) TxnID() uint64 { return r.m.loadUint64(r.layout.TxnID) }
 

@@ -161,6 +161,14 @@ type Env struct {
 	// in-memory region).
 	writerMu sync.Mutex
 	writer   writerState
+	// writerThread is the OS thread (sys.ThreadID) of this handle's open
+	// top-level write transaction, 0 while there is none: a second one
+	// begun on that thread would wait for itself (thread.go).
+	writerThread atomic.Uint64
+	// writerThreadOwned: the lock file's writer lock belongs to the thread
+	// that took it (WriterBelongsToThread), so only that thread can end a
+	// top-level write transaction (thread.go).
+	writerThreadOwned bool
 
 	// features are the opt-in features on in this handle (feature.go),
 	// as Open resolved them.
@@ -357,6 +365,9 @@ func Open(path string, opts Options) (env *Env, err error) {
 	// reader limit, as C's MDB_NOLOCK has none; under NoLock it is the one
 	// every handle of the file in this process shares (registry.go).
 	e.lockFile = e.lock != nil
+	if o, ok := e.lock.(interface{ WriterBelongsToThread() bool }); ok {
+		e.writerThreadOwned = o.WriterBelongsToThread()
+	}
 	if !e.lockFile {
 		e.mem = shared
 		if e.mem == nil {

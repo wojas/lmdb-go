@@ -216,10 +216,10 @@ func (txn *Txn) runOp(fn TxnOp) error {
 // finalizer on txn.  A Txn cannot be used again after Commit is called.
 //
 // A write transaction committed on another OS thread than the one that
-// began it is committed, but Commit returns an error wrapping
-// ErrTxnWrongThread (and syscall.EPERM, on Windows ERROR_NOT_OWNER) on
-// Linux, FreeBSD, illumos, Solaris and Windows, whose writer mutex stays
-// with the thread that began the transaction until that thread exits.
+// began it is not committed on Linux, FreeBSD and Windows: it ends, and
+// Commit returns an error wrapping ErrTxnWrongThread (and syscall.EPERM, on
+// Windows ERROR_NOT_OWNER); the writer mutex stays with the thread that
+// began the transaction until that thread exits.
 //
 // See mdb_txn_commit.
 func (txn *Txn) Commit() error {
@@ -267,6 +267,7 @@ func (txn *Txn) commit() error {
 // another OS thread than the one that began it is aborted, and on Linux,
 // FreeBSD, illumos, Solaris and Windows its writer mutex stays with the
 // beginning thread until that thread exits (see ErrTxnWrongThread).
+// rlmdb's C API ends the process there instead.
 //
 // See mdb_txn_abort.
 func (txn *Txn) Abort() {

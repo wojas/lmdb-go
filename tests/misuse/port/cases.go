@@ -565,6 +565,16 @@ var Cases = map[string]Case{
 		t.Abort()
 		return outcome(t.Put(e.db, []byte("x"), []byte("y"), 0))
 	},
+
+	// A transaction begun where it cannot be (rlmdb de5cb947): a second
+	// write transaction on the thread of an open one, which would wait for
+	// itself.
+	"txn-rw-open/BeginTxn-write": func(e *Env) string {
+		t := e.rw()
+		defer t.Abort()
+		_, err := e.env.BeginTxn(nil, 0)
+		return outcome(err)
+	},
 }
 
 // ro begins a read-only transaction.
@@ -640,6 +650,8 @@ func errname(err error) string {
 		return "EINVAL"
 	case syscall.EACCES:
 		return "EACCES"
+	case syscall.EDEADLK:
+		return "EDEADLK"
 	case lmdb.BadTxn:
 		return "MDB_BAD_TXN"
 	case lmdb.Incompatible:

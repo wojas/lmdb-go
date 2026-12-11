@@ -10,6 +10,7 @@ package lockfile
 
 import (
 	"os"
+	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -146,4 +147,10 @@ func semaphoreGone(err error) error {
 		return errLocksRemoved
 	}
 	return err
+}
+
+// writerBelongsToThread is Region.WriterBelongsToThread for layout l: its
+// writer lock is a pthread mutex, robust except on Android.
+func writerBelongsToThread(l *Layout) bool {
+	return l.Objects == PthreadMutexes && runtime.GOOS != "android"
 }

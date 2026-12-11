@@ -345,19 +345,46 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   or the 1.0 limit if 1.0 was requested with `SetFormat`.
 * **Write transactions and threads.** As in v1, a write transaction must
   begin and end on one goroutine locked to its OS thread (`Update` does
-  that). The lock file's writer mutex pins the goroutine itself while it
-  holds the lock. A write transaction committed on another thread (a
-  program error) is committed, but `Commit` returns an error wrapping
-  `ErrTxnWrongThread` and the mutex's error (Linux, FreeBSD, illumos and
-  Solaris: `EPERM`; Windows: `ERROR_NOT_OWNER`), so `errors.Is` finds
-  either and `IsErrnoSys(err, syscall.EPERM)` holds; it is not an
-  `*OpError`. The
-  mutex stays with the thread that took it, until that thread exits, and
-  the next writer recovers it as from a dead writer. C ignores the error
-  (v1's `Commit` returned nil); `Abort` reports nothing, as C. Semaphores
-  (macOS, iOS, the other BSDs) belong to no thread: no error there, and
-  neither on Android, whose mutex is not robust and which any thread
-  unlocks, as in C.
+  that). The goroutine that begins one is pinned to its thread
+  (`runtime.LockOSThread`) until the transaction ends, also with `NoLock`;
+  an end on another thread leaves it pinned (its thread then ends with
+  it). rlmdb's C API refuses the two thread mistakes that make C wait for
+  ever (rlmdb `de5cb947`, `485e1314`, `eec91392`), and so does this
+  package:
+  * `BeginTxn` of a write transaction (no parent) on a thread that has a
+    write transaction of the same `Env` open returns `EDEADLK` (an
+    `*OpError` of `mdb_txn_begin`; an `Update` inside an `Update` is the
+    common case). C and v1 wait for ever (C with `MDB_NOLOCK` returns the
+    open transaction again). Read-only and nested transactions begin as
+    before; other threads wait.
+  * Where the lock file's writer mutex belongs to the thread that took
+    it, Linux, FreeBSD and Windows, `Commit` on another thread commits
+    nothing: the transaction ends as after a failed commit, and `Commit`
+    returns an error wrapping `ErrTxnWrongThread` and the mutex's error
+    (`EPERM`; Windows: `ERROR_NOT_OWNER`), so `errors.Is` finds either
+    and `IsErrnoSys(err, syscall.EPERM)` holds; it is not an `*OpError`.
+    `Prepare` on another thread returns the same error and leaves the
+    transaction open for its own thread. The mutex stays with the thread
+    that began the transaction until that thread exits, and the next
+    writer recovers it as from a dead writer. C and v1 commit and ignore
+    the failed unlock, and every later writer of any process waits for
+    ever. `Abort` reports nothing, as C: it aborts, and the mutex stays as
+    after `Commit` (rlmdb's C API ends the process there).
+  * Where rlmdb's C API returns `EDEADLK` to the thread that began such a
+    transaction, for its next write transaction, this package does not:
+    Go cannot tell that thread from a later one with the same id (Linux,
+    FreeBSD and Windows reuse thread ids), so the check covers open
+    transactions only, and that thread's next write transaction takes the
+    mutex it still holds as C does (on Linux and FreeBSD it waits for
+    ever).
+  * The threads are told apart by their ids, which are not read on
+    OpenBSD, illumos and Solaris: there a second write transaction on one
+    thread waits for ever, as in C, and on illumos and Solaris, whose
+    mutex belongs to a thread, `Commit` on another thread commits and
+    then returns the error wrapping `ErrTxnWrongThread`, as before.
+  Semaphores (macOS, iOS, the other BSDs) belong to no thread: another
+  thread may end a write transaction there, and on Android, whose mutex is
+  not robust and which any thread unlocks, and with `NoLock`, as in C.
 * **`ReaderList`.** `fn` gets one line per call, as C's message function.
   `fn == nil` is `EINVAL` (v1: an `OpError` holding errno -1). Before
   `Open` and with `NoLock` the text is `(no reader locks)` (C's output
