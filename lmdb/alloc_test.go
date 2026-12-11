@@ -56,6 +56,13 @@ const (
 	allocsUpdateBigPut = 1
 )
 
+// With WriteMap the write path takes its dirty pages from the map instead
+// of the page pool; the counts are those without it (TestAllocsWriteMap
+// runs the cases of writeMapAllocCases with the flag).
+var writeMapAllocCases = []string{
+	"UpdatePut", "Commit", "Put", "Overwrite", "Delete", "PutReserve", "PutDup", "UpdateBigPut",
+}
+
 // allocKeys is how many keys the cases' databases hold.
 const allocKeys = 10000
 
@@ -97,15 +104,33 @@ func TestAllocs(t *testing.T) {
 		t.Skip("-race changes allocation counts")
 	}
 	for _, c := range allocCases {
-		t.Run(c.name, func(t *testing.T) {
-			env := allocEnv(t)
-			op, done := c.setup(t, env)
-			got := testing.AllocsPerRun(1000, op)
-			done()
-			if got != c.want {
-				t.Errorf("%s: %v allocations per operation, want %v", c.name, got, c.want)
+		t.Run(c.name, func(t *testing.T) { checkAllocs(t, c, allocEnv(t)) })
+	}
+}
+
+// TestAllocsWriteMap: the write path with WriteMap allocates as without it
+// (rlmdb takes the pages of the map without allocating too).
+func TestAllocsWriteMap(t *testing.T) {
+	if raceEnabled {
+		t.Skip("-race changes allocation counts")
+	}
+	for _, c := range allocCases {
+		for _, name := range writeMapAllocCases {
+			if c.name == name {
+				t.Run(c.name, func(t *testing.T) { checkAllocs(t, c, allocEnvFlags(t, WriteMap)) })
 			}
-		})
+		}
+	}
+}
+
+// checkAllocs runs case c in env and compares its count with c.want.
+func checkAllocs(t *testing.T, c allocCase, env *Env) {
+	t.Helper()
+	op, done := c.setup(t, env)
+	got := testing.AllocsPerRun(1000, op)
+	done()
+	if got != c.want {
+		t.Errorf("%s: %v allocations per operation, want %v", c.name, got, c.want)
 	}
 }
 
@@ -135,7 +160,10 @@ func BenchmarkAllocs(b *testing.B) {
 // allocEnv is a new environment (NoSync: commits need not reach the disk
 // to count allocations) with a main DB of allocKeys keys and a DupSort DB
 // "dup" with allocKeys/10 keys of 10 values each.
-func allocEnv(t testing.TB) *Env {
+func allocEnv(t testing.TB) *Env { return allocEnvFlags(t, 0) }
+
+// allocEnvFlags is allocEnv opened with flags too.
+func allocEnvFlags(t testing.TB, flags uint) *Env {
 	t.Helper()
 	env, err := NewEnv()
 	if err != nil {
@@ -147,7 +175,7 @@ func allocEnv(t testing.TB) *Env {
 	if err := env.SetMapSize(1 << 30); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Open(t.TempDir(), testFlags(NoSync), 0o644); err != nil {
+	if err := env.Open(t.TempDir(), testFlags(NoSync|flags), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { env.Close() })
