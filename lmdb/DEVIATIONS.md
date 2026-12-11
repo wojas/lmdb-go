@@ -36,13 +36,13 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   rlmdb's C library (`rlmdb.h`) in lmdb-go's style: `Features`,
   `FeatureDefault`, `FeatureInfo`, `FeatureState` (`FeatureOff`,
   `FeatureOn`, `FeatureFixed`), `Env.EnableFeature`,
-  `Env.DisableFeature`, `Env.FeatureEnabled`, `Env.ReadEnvironment`,
+  `Env.DisableFeature`, `Env.FeatureEnabled`, `Env.SetReadEnvironment`,
   `FeaturesEnvVar` (`RLMDB_FEATURES`), `IgnoreEnvVar`
   (`RLMDB_IGNORE_ENV`), and rlmdb's error codes `UnknownFeature` and
   `FeatureIsFixed`. A feature changes what this implementation does, never
   what C can read; it is a setting of one `Env`, not stored in the files.
   As in rlmdb's C library, `Open` reads the variables unless the program
-  calls `Env.ReadEnvironment(false)` or `RLMDB_IGNORE_ENV` is set, and a
+  calls `Env.SetReadEnvironment(false)` or `RLMDB_IGNORE_ENV` is set, and a
   setuid or setgid process reads none; a feature name `Open` does not know
   in `RLMDB_FEATURES` fails it with `UnknownFeature` before any file is
   touched. `VersionString` lists the features of the build. The one

@@ -76,7 +76,7 @@ type Env struct {
 	// MDB_env that mdb_env_create returns; here Open hands them to the
 	// engine): map size, readers, DBs, page size and the flags of
 	// SetFlags, and the feature requests (EnableFeature).  reqFormat is
-	// the format requested with SetFormat; ignoreEnv is ReadEnvironment
+	// the format requested with SetFormat; ignoreEnv is SetReadEnvironment
 	// turned off.
 	opts      engine.Options
 	reqFormat Format

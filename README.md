@@ -75,7 +75,7 @@ other systems above whose locks need cgo, build them with cgo). Read the API doc
   have, chosen per `Env`, never stored in the files) and its environment
   variables (`RLMDB_FEATURES`, `RLMDB_IGNORE_ENV`, the experimental
   `RLMDB_DEFAULT_FORMAT`), with the API of rlmdb's C library:
-  `Env.EnableFeature`, `Env.ReadEnvironment`, ... (see
+  `Env.EnableFeature`, `Env.SetReadEnvironment`, ... (see
   [DEVIATIONS.md](lmdb/DEVIATIONS.md)). The one feature is
   `split-freelist`, which keeps a big delete from growing the file.
 * **Incremental backups.** LMDB 1.0's `mdb_env_incr_dump`,

@@ -144,10 +144,12 @@ ported on their own branches before the rest of the sync to `bd52132`.
   only). lmdb-go v2's `LMDBGO_DEFAULT_FORMAT` is not read (owner's
   decision). The engine reads them only with `Options.ReadEnvironment`,
   as rlmdb's Rust API; the public API sets it unless the program calls
-  `Env.ReadEnvironment(false)`, as rlmdb's C API
-  (`rlmdb_env_read_environment`). A setuid or setgid process reads none
+  `Env.SetReadEnvironment(false)`, as rlmdb's C API
+  (`rlmdb_env_read_environment`; named with `Set` as lmdb-go's other
+  setters before `Open`, owner's decision of 2026-12-11). A setuid or setgid process reads none
   (`sys.SecureGetenv`: `AT_SECURE` from the auxiliary vector on Linux and
-  Android through `unix.Auxv`, `issetugid` on macOS and the BSDs, the
+  Android through `unix.Auxv`, whose linkname inside x/sys the owner
+  accepted on 2026-12-11, `issetugid` on macOS and the BSDs, the
   real and effective ids elsewhere; no cgo). The opt-in features
   (`feature.go`) follow rlmdb's core; the errors carry no name (rlmdb's
   C API has none either), so `Open` returns `UnknownFeature` or

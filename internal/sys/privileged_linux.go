@@ -1,6 +1,11 @@
 // Whether the process runs privileged, on Linux and Android: AT_SECURE in
 // the auxiliary vector, what glibc's secure_getenv checks (setuid, setgid,
 // file capabilities, an LSM's say). See secureenv.go.
+//
+// unix.Auxv reaches the runtime's copy of the vector through a linkname
+// inside golang.org/x/sys, one the runtime marks as kept for x/sys. It is
+// not a linkname of this repository (AGENTS.md rule 1 allows only the
+// macOS semaphore stubs); the owner accepted it (2026-12-11).
 
 package sys
 

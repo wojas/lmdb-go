@@ -28,13 +28,13 @@ import (
 // that cannot be disabled, makes Open fail (UnknownFeature,
 // FeatureIsFixed) before any file is touched, so that a typo is noticed.
 // The variable is read at every Open, unless the Env does not read the
-// environment variables (Env.ReadEnvironment).
+// environment variables (Env.SetReadEnvironment).
 const FeaturesEnvVar = engine.FeaturesEnv
 
 // IgnoreEnvVar is the environment variable that turns off rlmdb's other
 // variables (FeaturesEnvVar, DefaultFormatEnvVar): RLMDB_IGNORE_ENV.  If it
 // is set to anything but the empty string, Open reads neither of them,
-// whatever Env.ReadEnvironment says.
+// whatever Env.SetReadEnvironment says.
 const IgnoreEnvVar = engine.IgnoreEnv
 
 // FeatureState is the default state of an opt-in feature in this build,
@@ -173,7 +173,7 @@ func (env *Env) FeatureEnabled(name string) (bool, error) {
 	return env.opts.Features.Enabled(f), nil
 }
 
-// ReadEnvironment sets whether Open reads rlmdb's environment variables,
+// SetReadEnvironment sets whether Open reads rlmdb's environment variables,
 // FeaturesEnvVar and the experimental DefaultFormatEnvVar: on unless
 // turned off here, as in rlmdb's C library, so that a program that cannot
 // be changed can still be configured.  What the program sets explicitly
@@ -184,7 +184,7 @@ func (env *Env) FeatureEnabled(name string) (bool, error) {
 // after).
 //
 // See rlmdb_env_read_environment.
-func (env *Env) ReadEnvironment(on bool) error {
+func (env *Env) SetReadEnvironment(on bool) error {
 	env.closeLock.Lock()
 	defer env.closeLock.Unlock()
 	if env.closed {

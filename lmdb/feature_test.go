@@ -62,7 +62,7 @@ func newFeatureEnv(t *testing.T, setup int) *Env {
 	}
 	switch setup {
 	case noVars:
-		err = env.ReadEnvironment(false)
+		err = env.SetReadEnvironment(false)
 	case enable:
 		err = env.EnableFeature(testFeature)
 	case disable:
@@ -173,8 +173,8 @@ func TestEnv_EnableFeature(t *testing.T) {
 	if !featureEnabled(t, env) {
 		t.Fatal("changed")
 	}
-	mustOK(t, env.ReadEnvironment(false))
-	mustOK(t, env.ReadEnvironment(true))
+	mustOK(t, env.SetReadEnvironment(false))
+	mustOK(t, env.SetReadEnvironment(true))
 	mustOK(t, env.Open(t.TempDir(), testFlags(0), 0o644))
 	if !featureEnabled(t, env) {
 		t.Fatal("open")
@@ -182,12 +182,12 @@ func TestEnv_EnableFeature(t *testing.T) {
 	// After Open the settings are fixed.
 	wantOpErr(t, env.EnableFeature(testFeature), "rlmdb_env_enable_feature", syscall.EINVAL)
 	wantOpErr(t, env.DisableFeature(testFeature), "rlmdb_env_disable_feature", syscall.EINVAL)
-	wantOpErr(t, env.ReadEnvironment(false), "rlmdb_env_read_environment", syscall.EINVAL)
+	wantOpErr(t, env.SetReadEnvironment(false), "rlmdb_env_read_environment", syscall.EINVAL)
 	if !featureEnabled(t, env) {
 		t.Fatal("changed after open")
 	}
 	env.Close()
-	for _, err := range []error{env.EnableFeature(testFeature), env.DisableFeature(testFeature), env.ReadEnvironment(true)} {
+	for _, err := range []error{env.EnableFeature(testFeature), env.DisableFeature(testFeature), env.SetReadEnvironment(true)} {
 		if err != errClosed {
 			t.Fatal(err)
 		}
@@ -201,7 +201,7 @@ func TestEnv_EnableFeature(t *testing.T) {
 	}
 }
 
-func TestEnv_ReadEnvironment(t *testing.T) {
+func TestEnv_SetReadEnvironment(t *testing.T) {
 	clearFeatureVariables(t)
 	// RLMDB_FEATURES, read at Open by default.
 	t.Setenv(FeaturesEnvVar, testFeature)
@@ -285,7 +285,7 @@ func TestEnv_ReadEnvironment(t *testing.T) {
 	if env.MaxKeySize() != 511 {
 		t.Fatal(env.MaxKeySize())
 	}
-	mustOK(t, env.ReadEnvironment(true))
+	mustOK(t, env.SetReadEnvironment(true))
 	if env.MaxKeySize() <= 511 {
 		t.Fatal(env.MaxKeySize())
 	}
@@ -314,7 +314,7 @@ func splitIDs(t *testing.T, split bool) (before, prepared, after uintptr, rollba
 	env, err := NewEnv()
 	mustOK(t, err)
 	defer env.Close()
-	mustOK(t, env.ReadEnvironment(false))
+	mustOK(t, env.SetReadEnvironment(false))
 	mustOK(t, env.SetFormat(V10))
 	mustOK(t, env.SetPageSize(1024))
 	mustOK(t, env.SetMapSize(16<<20))

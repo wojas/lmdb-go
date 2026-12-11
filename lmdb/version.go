@@ -78,7 +78,7 @@ func (v Format) String() string {
 // RLMDB_DEFAULT_FORMAT, rlmdb's variable, with rlmdb's values "0.9" and
 // "1.0"; others are ignored.  It is read whenever a new database is
 // created, unless the Env does not read the environment variables
-// (Env.ReadEnvironment, IgnoreEnvVar, a setuid or setgid process).
+// (Env.SetReadEnvironment, IgnoreEnvVar, a setuid or setgid process).
 //
 // The variable is experimental, as in lmdb-go v2 and rlmdb: a stray setting
 // silently creates LMDB 1.0 databases that LMDB 0.9 programs cannot open.

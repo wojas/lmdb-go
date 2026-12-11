@@ -56,7 +56,7 @@ func splitEnv(t *testing.T, env string, split bool) *lmdb.Env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.ReadEnvironment(false); err != nil {
+	if err := e.SetReadEnvironment(false); err != nil {
 		t.Fatal(err)
 	}
 	if split {
@@ -174,7 +174,7 @@ func TestSplitFreelistFilesAsRlmdb(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				must(e.ReadEnvironment(false))
+				must(e.SetReadEnvironment(false))
 				must(e.SetFormat(lmdb.Format(c.format)))
 				must(e.SetPageSize(ps))
 				must(e.SetMapSize(256 << 20))
