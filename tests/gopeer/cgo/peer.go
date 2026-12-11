@@ -154,6 +154,7 @@ type opts struct {
 
 	// environment options, valid for every command
 	nosubdir, notls, nosync, nometasync bool
+	writemap                            bool   // --writemap: MDB_WRITEMAP
 	prevsnapshot                        bool   // --prevsnapshot: MDB_PREVSNAPSHOT (LMDB 1.0's)
 	mapsize                             uint64 // 0: keep the environment's size
 	maxdbs, maxreaders                  uint32
@@ -274,6 +275,9 @@ func openEnv(o *opts, extra uint) *lmdb.Env {
 	}
 	if o.nometasync {
 		flags |= lmdb.NoMetaSync
+	}
+	if o.writemap {
+		flags |= lmdb.WriteMap
 	}
 	if o.prevsnapshot {
 		flags |= prevSnapshotFlag
@@ -403,7 +407,7 @@ func usage() {
 	for _, c := range commands {
 		b.WriteString("  " + c.usage + "\n")
 	}
-	b.WriteString("env options: --impl cgo|port --nosubdir --notls --nosync --nometasync --mapsize N" +
+	b.WriteString("env options: --impl cgo|port --nosubdir --notls --nosync --nometasync --writemap --mapsize N" +
 		" --maxdbs N --maxreaders N --format 0.9|1.0 --pagesize N --prevsnapshot\n" +
 		"data options: --dupsort --dupfixed --intkey --intdup --revkey --revdup" +
 		" --valsize N --big N --dups N --deleted-every N --per-txn N --append --reserve\n")
@@ -444,6 +448,8 @@ func parseArgs(args []string) *opts {
 			o.nosync = true
 		case "--nometasync":
 			o.nometasync = true
+		case "--writemap":
+			o.writemap = true
 		case "--mapsize":
 			o.mapsize = parseU64(val(), a)
 		case "--maxdbs":

@@ -12,6 +12,7 @@ import (
 var (
 	benchN      = flag.Int("lmdb.n", 100_000, "keys per workload group (lmdb-bench -n); every other size scales with it")
 	syncCommits = flag.Int("lmdb.sync-commits", 100, "commits of txn_sync (lmdb-bench -sync-commits)")
+	writeMap    = flag.Bool("lmdb.writemap", false, "open every environment with MDB_WRITEMAP (lmdb-bench -writemap)")
 )
 
 // side is the workloads of one implementation.
@@ -34,6 +35,11 @@ var sides = []side{{cgowl.Impl, cgowl.Run}}
 //	go test -run '^$' -bench . -benchtime 5x -count 6 ./bench | tee new.txt
 //	benchstat -col /impl new.txt
 func benchGroup(b *testing.B, group string) {
+	if *writeMap {
+		b.Setenv(run.WriteMapVar, "1")
+	} else {
+		b.Setenv(run.WriteMapVar, "")
+	}
 	for _, s := range sides {
 		b.Run("impl="+s.name, func(b *testing.B) {
 			p := run.Params{

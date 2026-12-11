@@ -125,8 +125,7 @@ other systems above whose locks need cgo, build them with cgo). Read the API doc
   programs can tell this implementation from C.
 
 Differences from lmdb-go v1 on C (a few v1 bugs not kept, ignored flags,
-`WriteMap` without a writable map, stricter checks on ended handles) are
-listed in
+stricter checks on ended handles) are listed in
 [lmdb/DEVIATIONS.md](lmdb/DEVIATIONS.md).
 
 ## Performance

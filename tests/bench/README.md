@@ -52,7 +52,14 @@ Options: `-n N` (keys, default 1 000 000; every other size scales with
 it), `-reps R` (default 5), `-sync-commits K` (commits of `txn_sync`,
 default 1000), `-dir D`, `-only G1,G2`, `-rounds K` (run every group K
 times per implementation, alternating which goes first; the samples are
-pooled), `-raw` (also print every sample), `-impl both|cgo|port`.
+pooled), `-raw` (also print every sample), `-impl both|cgo|port`,
+`-writemap` (open every environment with `MDB_WRITEMAP`, on both sides;
+`MDB_NOSYNC` stays where the workloads use it: rlmdb-bench's
+`--writemap`). The workloads read the flag from the environment variable
+`LMDB_BENCH_WRITEMAP=1`, as rlmdb-bench's workers and cbench do; the
+driver sets it with `-writemap` and clears it otherwise. With the flag the
+data file is extended to the 4 GiB map (sparse: only the pages written
+take space).
 
 Every workload runs one warm-up iteration and `-reps` timed ones, in a
 fresh environment per group and implementation; the implementation that
@@ -90,7 +97,8 @@ workload of the group; the numbers to compare are the per-workload
 metrics `<workload>-ns/op` (median over the `b.N` repetitions) and
 `<workload>-allocs/op`. The built-in `ns/op` is the group's wall time per
 repetition including its setup and warm-up. The size comes from
-`-lmdb.n` (default 100 000) and `-lmdb.sync-commits` (default 100):
+`-lmdb.n` (default 100 000) and `-lmdb.sync-commits` (default 100);
+`-lmdb.writemap` opens every environment with `MDB_WRITEMAP`:
 
 ```sh
 go test ./bench -run '^$' -bench . -benchtime 5x -count 6 -args -lmdb.n 100000 | tee new.txt
@@ -110,6 +118,17 @@ go build -o /tmp/lmdb-bench-old ./bench/cmd/lmdb-bench
 # ... change the port ...
 go build -o /tmp/lmdb-bench ./bench/cmd/lmdb-bench
 /tmp/lmdb-bench -ab /tmp/lmdb-bench-old -rounds 3 -reps 3   # -impl port is the default with -ab
+```
+
+`-ab-writemap` opens the environments of the base side with
+`MDB_WRITEMAP` and leaves the other side as it is (rlmdb-bench's
+`--baseline-writemap`). With this build as the base, it compares an
+implementation with and without the flag, interleaved ("base" is with the
+flag, "new" without):
+
+```sh
+/tmp/lmdb-bench -ab /tmp/lmdb-bench -ab-writemap -impl port -rounds 3 -reps 3
+/tmp/lmdb-bench -ab /tmp/lmdb-bench -ab-writemap -impl cgo -rounds 3 -reps 3
 ```
 
 Machines are noisy: compare only runs that were interleaved in one

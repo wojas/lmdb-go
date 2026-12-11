@@ -19,6 +19,7 @@ import (
 
 	"github.com/PowerDNS/lmdb-go/internal/format"
 	"github.com/PowerDNS/lmdb-go/internal/lockfile"
+	goport "github.com/PowerDNS/lmdb-go/tests/gopeer/port"
 	"github.com/PowerDNS/lmdb-go/tests/internal/coracle"
 )
 
@@ -28,6 +29,9 @@ func TestMain(m *testing.M) {
 	}
 	if env := os.Getenv(preparedHelperEnv); env != "" {
 		os.Exit(runPreparedHelper(env))
+	}
+	if os.Getenv(goPeerEnv) != "" {
+		os.Exit(goport.Main(os.Args[1:]))
 	}
 	os.Exit(m.Run())
 }

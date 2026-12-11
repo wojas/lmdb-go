@@ -134,13 +134,14 @@ func FileSize(f *os.File) (int64, error) {
 	return handleSize(windows.Handle(f.Fd()))
 }
 
-// MapNeedsFileLength reports whether a writable map MapData makes with
-// reserve needs the data file to be as long as the map before it is
-// mapped: LMDB 0.9's (reserve false; C's mdb_env_map sets the length with
+// MapNeedsFileLength reports whether a map MapData makes with reserve for
+// an environment opened for writing needs the data file to be as long as
+// the map before it is mapped: LMDB 0.9's (reserve false), with
+// MDB_WRITEMAP (writable) or without (C's mdb_env_map sets the length with
 // SetEndOfFile, as Windows maps at most the length of the file). 1.0's
-// reserved views follow the file as it grows. rlmdb
-// os::map_needs_file_length.
-func MapNeedsFileLength(reserve bool) bool { return !reserve }
+// reserved views follow the file as it grows, its writable ones too (new
+// pages are committed, CommitPages). rlmdb os::map_needs_file_length.
+func MapNeedsFileLength(reserve, writable bool) bool { return !reserve }
 
 // ExtendFile extends f to size bytes if it is shorter, never shortening it
 // (C 0.9 sets the length with SetEndOfFile either way, which also cuts a

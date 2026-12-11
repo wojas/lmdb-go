@@ -17,6 +17,16 @@ import (
 	"strings"
 )
 
+// WriteMapVar is the environment variable that makes the workloads open
+// every environment with MDB_WRITEMAP when it is "1" (rlmdb-bench's
+// --writemap; its workers and cbench read the same variable). MDB_NOSYNC
+// stays where a workload uses it. lmdb-bench's -writemap and -ab-writemap
+// and the Go benchmarks' -lmdb.writemap set it.
+const WriteMapVar = "LMDB_BENCH_WRITEMAP"
+
+// WriteMap reports whether WriteMapVar asks for MDB_WRITEMAP.
+func WriteMap() bool { return os.Getenv(WriteMapVar) == "1" }
+
 // Groups are the workload groups, in the order they run: rlmdb's, then
 // goapi (lmdb-go's API costs, Go only).
 var Groups = []string{

@@ -370,7 +370,9 @@ func cmdWriterLoop(o *opts) int {
 		txn := beginWrite(env)
 		version := getCounter(txn, w.main, "#commits") + 1
 		w.ops(txn, version)
-		if w.rnd(6) == 0 {
+		// (Not with MDB_WRITEMAP, which refuses nested transactions; the
+		// random sequence stays the same.)
+		if w.rnd(6) == 0 && !o.writemap {
 			// A nested transaction on top, committed or aborted.
 			child := beginChild(env, txn)
 			w.ops(child, version)

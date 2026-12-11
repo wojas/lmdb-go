@@ -87,8 +87,8 @@ type Options struct {
 	MaxDBs uint32
 	// Flags are the MDB_* environment flags. Bits that are not 0.9
 	// environment flags fail with EINVAL, but for 1.0's MDB_PREVSNAPSHOT,
-	// which works for both formats. With MDB_WRITEMAP and without
-	// MDB_RDONLY, Open fails with ENOTSUP on OpenBSD (sys.CheckWriteMap).
+	// which works for both formats. MDB_WRITEMAP writes through a
+	// writable map (see Env.writeMap); MDB_RDONLY drops it.
 	Flags uint32
 	// Format requests a data-file format (0: none). An existing file keeps
 	// its format; asking for the other is MDB_VERSION_MISMATCH. A new
@@ -290,12 +290,6 @@ func Open(path string, opts Options) (env *Env, err error) {
 	if readOnly {
 		// Silently ignore WRITEMAP when we're only getting read access.
 		flags &^= format.WriteMap
-	} else if flags&format.WriteMap != 0 {
-		// Not C: refused where the OS keeps maps and descriptors apart
-		// (OpenBSD), before any file is touched (sys.CheckWriteMap).
-		if err := sys.CheckWriteMap(); err != nil {
-			return nil, err
-		}
 	}
 	noSubdir := flags&format.NoSubdir != 0
 	noLock := flags&format.NoLock != 0
@@ -536,9 +530,11 @@ func (e *Env) release() {
 	}
 }
 
-// extendForMap makes the data file as long as a writable map of size bytes
-// needs before it is mapped (sys.MapNeedsFileLength: LMDB 0.9 on Windows,
-// where mdb_env_map sets the length with SetEndOfFile). The file is only
+// extendForMap makes the data file as long as a map of size bytes for
+// writing needs before it is mapped (sys.MapNeedsFileLength: with
+// MDB_WRITEMAP, where mdb_env_map sets it with ftruncate or SetEndOfFile,
+// and for LMDB 0.9 on Windows, where it sets it with SetEndOfFile either
+// way). The file is only
 // extended, never shortened, and with a lock file the size is read again
 // and the file extended holding the writer mutex (lockWriter takes it):
 // pages are committed under it, so none can land past the end just read
@@ -548,7 +544,7 @@ func (e *Env) release() {
 // has the environment to itself; without a lock file other processes are
 // the caller's job, as in C. rlmdb extend_for_map.
 func (e *Env) extendForMap(size int64, lockWriter func() error) error {
-	if e.isReadOnly() || !sys.MapNeedsFileLength(e.layout.Format == format.V10) {
+	if e.isReadOnly() || !sys.MapNeedsFileLength(e.layout.Format == format.V10, e.writeMap()) {
 		return nil
 	}
 	return extendUnder(e.dataFile, size, func() (func() error, error) {
@@ -583,15 +579,17 @@ func extendUnder(f *os.File, size int64, lock func() (unlock func() error, err e
 	return err
 }
 
-// newMap maps size bytes of the data file; the environment counts the map
-// until it is unmapped (mapFreed). On Windows an LMDB 1.0 file is mapped
-// with a reserved view it grows into, a 0.9 file as far as it reaches,
-// which a writable environment has extended to the map size first
-// (extendForMap; sys.MapData, on Unix both are the same mmap).
+// newMap maps size bytes of the data file, for writing too with
+// MDB_WRITEMAP; the environment counts the map until it is unmapped
+// (mapFreed). On Windows an LMDB 1.0 file is mapped with a reserved view it
+// grows into, a 0.9 file as far as it reaches, which a writable
+// environment has extended to the map size first (extendForMap;
+// sys.MapData, on Unix both are the same mmap, which a writable map needs
+// as long as the file).
 func (e *Env) newMap(size int64) (*sys.DataMap, error) {
 	random := e.flags.Load()&format.NoReadahead != 0
 	reserve := e.layout.Format == format.V10
-	m, err := sys.MapData(e.dataFile, int(size), random, format.NumMetas*e.pageSize, reserve)
+	m, err := sys.MapData(e.dataFile, int(size), random, format.NumMetas*e.pageSize, reserve, e.writeMap())
 	if err != nil {
 		return nil, err
 	}
@@ -896,6 +894,15 @@ func (e *Env) renewShortMap(old *sys.DataMap) (m *sys.DataMap, ok bool, err erro
 
 func (e *Env) isReadOnly() bool { return e.flags.Load()&format.ReadOnly != 0 }
 
+// writeMap reports whether the environment writes through a writable map
+// (MDB_WRITEMAP, which a read-only open drops): a write transaction's dirty
+// pages are pages of the map (dirtyPages.useMap), a commit writes no
+// pages, the meta page is written through the map, and both are synced
+// with msync (Env.syncPages, Env.writeMetaMapped); the data file is
+// extended to the map size (extendForMap), never shortened. rlmdb
+// Environment::write_map.
+func (e *Env) writeMap() bool { return e.flags.Load()&format.WriteMap != 0 }
+
 // --- public API --------------------------------------------------------------
 
 // Stat is MDB_stat: statistics of a database.
@@ -980,13 +987,54 @@ func (e *Env) Info() (Info, error) {
 }
 
 // Sync is mdb_env_sync: flush the data file (fdatasync, F_FULLFSYNC on
-// macOS); skipped with MDB_NOSYNC unless force. EACCES when read-only.
+// macOS; with MDB_WRITEMAP msync of the map up to the newest snapshot's
+// last page, asynchronous with MDB_MAPASYNC unless force, as C 1.0 does);
+// skipped with MDB_NOSYNC unless force. EACCES when read-only.
 func (e *Env) Sync(force bool) error {
+	if e.isReadOnly() {
+		return syscall.EACCES
+	}
+	if !e.writeMap() {
+		return e.syncPages(nil, force, 0)
+	}
+	m, err := e.acquireMap()
+	if err != nil {
+		return err
+	}
+	defer m.Release()
+	meta, err := e.metaByIn(m, false)
+	if err != nil {
+		return err
+	}
+	return e.syncPages(m, force, meta.LastPgno+1)
+}
+
+// syncPages is mdb_env_sync0: Sync where the data file holds pages pages
+// that may need it, through map m (on which the caller holds a reference;
+// only used with MDB_WRITEMAP, whose map is synced that far: a commit
+// passes its next_pgno). rlmdb Environment::sync_pages.
+func (e *Env) syncPages(m *sys.DataMap, force bool, pages uint64) error {
 	flags := e.flags.Load()
 	if flags&format.ReadOnly != 0 {
 		return syscall.EACCES
 	}
-	if force || flags&format.NoSync == 0 {
+	if !force && flags&format.NoSync != 0 {
+		return nil
+	}
+	if flags&format.WriteMap == 0 {
+		return sys.Fdatasync(e.dataFile)
+	}
+	async := flags&format.MapAsync != 0 && !force
+	n := m.Len()
+	if pages < uint64(n/e.pageSize) {
+		n = int(pages) * e.pageSize
+	}
+	if err := m.Sync(0, n, async); err != nil {
+		return err
+	}
+	// C does the same: msync does not flush the drive's cache on macOS,
+	// nor the file's metadata on Windows.
+	if !async && (sys.DSyncNeedsFdatasync || runtime.GOOS == "windows") {
 		return sys.Fdatasync(e.dataFile)
 	}
 	return nil

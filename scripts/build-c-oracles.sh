@@ -1,6 +1,8 @@
 #!/bin/sh
 # Build the C oracles of rlmdb's interop crate for the libc of the machine
-# it runs on (glibc or musl): the C 0.9 and C 1.0 peers (cpeer, cpeer10),
+# it runs on (glibc or musl): the C 0.9 and C 1.0 peers (cpeer, cpeer10,
+# and cpeer10_ndebug: cpeer10 against a 1.0 library built with -DNDEBUG,
+# the C 1.0 writer with MDB_WRITEMAP, rlmdb KNOWN_C_BUGS.md row 84),
 # the C tools (mdb_stat, mdb_dump, mdb_load, mdb_copy and their *10
 # versions) and layout_dump / layout_dump10, from the C sources rlmdb
 # vendors (tests/lmdb-c/0.9: LMDB 0.9.37; tests/lmdb-c/1.0: LMDB 1.0.3;
@@ -76,6 +78,12 @@ mkdir -p "$out/obj10/peer"
 for s in $peer_srcs; do compile "$out/obj10/peer" "$lmdb10" "$peer/$s"; done
 # shellcheck disable=SC2046
 $cc -pthread -o "$out/bin/cpeer10" $(for s in $peer_srcs; do echo "$out/obj10/peer/${s%.c}.o"; done) $lib10 -ldl
+# cpeer10_ndebug: only mdb.c without assertions, as interop/build.rs.
+mkdir -p "$out/obj10/ndebug"
+$cc $cflags -DNDEBUG -I"$lmdb10" -c "$lmdb10/mdb.c" -o "$out/obj10/ndebug/mdb.o"
+# shellcheck disable=SC2046
+$cc -pthread -o "$out/bin/cpeer10_ndebug" $(for s in $peer_srcs; do echo "$out/obj10/peer/${s%.c}.o"; done) \
+  "$out/obj10/ndebug/mdb.o" "$out/obj10/midl.o" "$out/obj10/module.o" -ldl
 $cc $cflags -I"$lmdb10" -o "$out/bin/layout_dump10" "$peer/layout_dump.c" "$out/obj10/midl.o"
 
 echo "build-c-oracles: built in $out/bin:" $(ls "$out/bin")

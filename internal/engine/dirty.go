@@ -24,14 +24,31 @@
 // New buffers are always zeroed (as C's default !MDB_NOMEMINIT, plus the
 // parts C leaves uninitialised), which only changes bytes no reader looks
 // at.
+//
+// Pages of the writable map: with MDB_WRITEMAP a dirty page is not a
+// buffer but the page itself in the writable map (C: mdb_page_alloc takes
+// me_map + pgno * psize), a slice sys.DataMap.WritablePage hands out: the
+// list takes it when the page becomes dirty (add) and drops it when the
+// page leaves the list. Committing then has nothing to write, and a page
+// spilled (0.9) is just no longer dirty. The list is where the transaction
+// keeps the map's contract (sys.DataMap.WritablePage): it takes a page
+// only for a page number the transaction owns, and never two that overlap.
+// Pages of the map never go to the pool. C 0.9 keeps the dirty list of
+// such a transaction in the order the pages became dirty
+// (mdb_mid2l_append) and mdb_page_spill takes its pages from the end of
+// that order, not from the highest page numbers; the list remembers the
+// order for it (pgnosByAge). C 1.0 keeps no dirty list with the flag and
+// never spills. rlmdb core/dirty.rs, "Pages of the writable map".
 
 package engine
 
 import (
+	"cmp"
 	"slices"
 	"sort"
 
 	"github.com/PowerDNS/lmdb-go/internal/format"
+	"github.com/PowerDNS/lmdb-go/internal/sys"
 )
 
 // spillSet is mt_spill_pgs: page numbers this transaction wrote to the
@@ -206,7 +223,9 @@ const noSlot pageSlot = ^pageSlot(0)
 
 type dirtyEntry struct {
 	pgno uint64
-	buf  []byte // nil: vacant
+	// age is when the page became dirty (pgnosByAge).
+	age uint64
+	buf []byte // nil: vacant
 }
 
 type dirtyIdx struct {
@@ -225,6 +244,13 @@ type dirtyPages struct {
 	pool pagePool
 	// spareIndex is the memory of an earlier index, for merge.
 	spareIndex []dirtyIdx
+	// m is, with MDB_WRITEMAP, the writable map that holds the dirty pages
+	// (nil: buffers of the list's own; see the file comment).
+	m *sys.DataMap
+	// nextAge is the age the next page to become dirty gets.
+	nextAge uint64
+	// aged is the memory of pgnosByAge.
+	aged []agedPage
 }
 
 func (d *dirtyPages) len() int { return len(d.index) }
@@ -358,22 +384,33 @@ func (d *dirtyPages) allocData(n, off int, data []byte) []byte {
 	return b
 }
 
-// occupy puts buf into an empty slot for pgno (not yet indexed).
+// occupy puts buf into an empty slot for pgno (not yet indexed), as the
+// youngest dirty page.
 func (d *dirtyPages) occupy(pgno uint64, buf []byte) pageSlot {
+	e := dirtyEntry{pgno, d.nextAge, buf}
+	d.nextAge++
 	if k := len(d.vacant); k > 0 {
 		s := d.vacant[k-1]
 		d.vacant = d.vacant[:k-1]
-		d.slots[s] = dirtyEntry{pgno, buf}
+		d.slots[s] = e
 		return s
 	}
-	d.slots = append(d.slots, dirtyEntry{pgno, buf})
+	d.slots = append(d.slots, e)
 	return pageSlot(len(d.slots) - 1)
+}
+
+// putBuf gives buf back to the pool, unless it is a page of the writable
+// map, which goes back to the map.
+func (d *dirtyPages) putBuf(buf []byte) {
+	if d.m == nil {
+		d.pool.put(buf)
+	}
 }
 
 // vacate empties slot s, recycling its buffer.
 func (d *dirtyPages) vacate(s pageSlot) {
 	if b := d.slots[s].buf; b != nil {
-		d.pool.put(b)
+		d.putBuf(b)
 		d.slots[s].buf = nil
 		d.vacant = append(d.vacant, s)
 	}
@@ -384,7 +421,7 @@ func (d *dirtyPages) vacate(s pageSlot) {
 func (d *dirtyPages) insert(pgno uint64, buf []byte) (pageSlot, bool) {
 	i := d.searchIdx(pgno)
 	if i < len(d.index) && d.index[i].pgno == pgno {
-		d.pool.put(buf)
+		d.putBuf(buf)
 		return noSlot, false
 	}
 	s := d.occupy(pgno, buf)
@@ -410,7 +447,7 @@ func (d *dirtyPages) remove(pgno uint64) bool {
 func (d *dirtyPages) clear() {
 	for _, e := range d.index {
 		if b := d.slots[e.slot].buf; b != nil {
-			d.pool.put(b)
+			d.putBuf(b)
 		}
 	}
 	d.index = d.index[:0]
@@ -424,11 +461,121 @@ func (d *dirtyPages) clear() {
 }
 
 // recycle empties the list for the next write transaction and trims the
-// pool to what this one used.
+// pool to what this one used. The list keeps its pages in buffers of its
+// own again (useMap).
 func (d *dirtyPages) recycle() {
 	d.clear()
+	d.m = nil
+	d.nextAge = 0
 	d.pool.trim()
 }
+
+// useMap makes the list keep its pages in the writable map m (with
+// MDB_WRITEMAP; see the file comment), or in buffers of its own (nil). Set
+// when a write transaction begins, with the list empty; the transaction
+// holds a reference on m until it ends.
+func (d *dirtyPages) useMap(m *sys.DataMap) { d.m = m }
+
+// isMapped reports whether the dirty pages are pages of the writable map
+// (MDB_WRITEMAP).
+func (d *dirtyPages) isMapped() bool { return d.m != nil }
+
+// add is mdb_page_dirty for page (or run) pgno of n bytes, which starts as
+// init says (initInPlace: as it is in the writable map, a spilled page
+// dirty again), in a buffer of the list's own or, with a writable map, in
+// the map (useMap). It returns the slot and the page, or ok false (the
+// page is not added) if it is already dirty, overlaps a dirty run or, in
+// the map, is not a page of the map and the file or overlaps the page it
+// is copied from; also if init does not fit, or is initInPlace without a
+// map. All of that would be a bug or a damaged free list. rlmdb
+// DirtyPages::add.
+func (d *dirtyPages) add(l *format.Layout, pgno uint64, n int, init pageInit) (pageSlot, []byte, bool) {
+	ps := d.pool.pageSize
+	var page []byte
+	if d.m == nil {
+		switch init.kind {
+		case initZeroed:
+			page = d.allocZeroed(n)
+		case initCopy:
+			if len(init.src) != n {
+				return noSlot, nil, false
+			}
+			page = d.allocPageCopy(l, init.src)
+		case initData:
+			if page = d.allocData(n, l.PageHdr, init.src); page == nil {
+				return noSlot, nil, false
+			}
+		default:
+			return noSlot, nil, false
+		}
+	} else {
+		if ps <= 0 || pgno > uint64(1<<62)/uint64(ps) || d.overlaps(pgno, n, ps) {
+			return noSlot, nil, false
+		}
+		var ok bool
+		if page, ok = d.m.WritablePage(int(pgno)*ps, n); !ok {
+			return noSlot, nil, false
+		}
+		switch init.kind {
+		case initZeroed:
+			clear(page)
+		case initCopy:
+			if len(init.src) != n || sys.Overlap(page, init.src) {
+				return noSlot, nil, false
+			}
+			copyPage(l, page, init.src)
+		case initData:
+			at := l.PageHdr
+			if len(init.src) > n-at || sys.Overlap(page, init.src) {
+				return noSlot, nil, false
+			}
+			end := at + copy(page[at:], init.src)
+			clear(page[:at])
+			clear(page[end:])
+		case initInPlace:
+		}
+	}
+	slot, ok := d.insert(pgno, page)
+	if !ok {
+		return noSlot, nil, false
+	}
+	return slot, page, true
+}
+
+// overlaps reports whether the run of n bytes (pages of ps bytes) at pgno
+// would overlap a page or run in the list: the nearest dirty page below it
+// reaches into it, or the nearest one from it on starts inside it.
+func (d *dirtyPages) overlaps(pgno uint64, n, ps int) bool {
+	i := d.searchIdx(pgno)
+	pages := uint64((n + ps - 1) / ps)
+	if i < len(d.index) && d.index[i].pgno-pgno < pages {
+		return true
+	}
+	if i == 0 {
+		return false
+	}
+	below := d.index[i-1]
+	return below.pgno+uint64((len(d.slots[below.slot].buf)+ps-1)/ps) > pgno
+}
+
+// pgnosByAge appends to buf the page numbers in the order the pages
+// became dirty, oldest first (C 0.9's dirty list with MDB_WRITEMAP, see
+// the file comment).
+func (d *dirtyPages) pgnosByAge(buf []uint64) []uint64 {
+	aged := d.aged[:0]
+	for _, e := range d.index {
+		aged = append(aged, agedPage{d.slots[e.slot].age, e.pgno})
+	}
+	slices.SortFunc(aged, func(a, b agedPage) int { return cmp.Compare(a.age, b.age) })
+	d.aged = aged
+	for _, e := range aged {
+		buf = append(buf, e.pgno)
+	}
+	return buf
+}
+
+// agedPage is a dirty page's number and when it became dirty.
+type agedPage struct{ age, pgno uint64 }
 
 // forEach calls f with every page (number, slot, buffer) in page order.
 func (d *dirtyPages) forEach(f func(pgno uint64, slot pageSlot, buf []byte)) {
@@ -483,7 +630,7 @@ func (d *dirtyPages) merge(o *dirtyPages) {
 		if j < len(mine) && mine[j].pgno == e.pgno {
 			s = mine[j].slot
 			if old := d.slots[s].buf; old != nil {
-				d.pool.put(old)
+				d.putBuf(old)
 			}
 			d.slots[s].buf = buf
 			j++

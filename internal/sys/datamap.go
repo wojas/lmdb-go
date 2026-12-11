@@ -1,5 +1,6 @@
-// Package sys is the operating-system layer of the engine: the read-only
-// memory map of the data file, positional I/O, syncing and platform
+// Package sys is the operating-system layer of the engine: the memory map
+// of the data file (read-only, or writable with MDB_WRITEMAP), positional
+// I/O, syncing and platform
 // queries. It is the Go form of rlmdb's os/unix.rs, os/windows.rs and
 // os/mod.rs without the lock file (the shared mutexes and the lock-file
 // map live in internal/lockfile). C counterparts: mdb_env_map,
@@ -8,10 +9,12 @@
 //
 // Everything the engine needs is behind the same functions on every
 // platform; the files ending in _unix.go and _windows.go make the system
-// calls. On Unix the package needs no unsafe: syscall.Mmap returns the
-// mapping as a []byte. On Windows the map is made with the Win32 and NT
-// calls C uses there (datamap_windows.go, whose comment lists every
-// Windows decision), and the view becomes a []byte with unsafe.Slice.
+// calls. On Unix syscall.Mmap returns the mapping as a []byte. On Windows
+// the map is made with the Win32 and NT calls C uses there
+// (datamap_windows.go, whose comment lists every Windows decision), and
+// the view becomes a []byte with unsafe.Slice. The other unsafe code is
+// the atomic store of a meta page's txnid through a writable map and the
+// address comparison of Overlap (writemap.go).
 package sys
 
 import (
@@ -20,7 +23,10 @@ import (
 	"sync/atomic"
 )
 
-// DataMap is a read-only, shared memory map of the data file (me_map).
+// DataMap is a shared memory map of the data file (me_map): read-only, or
+// readable and writable for an environment opened for writing with
+// MDB_WRITEMAP, whose write transactions put their dirty pages straight
+// into it (WritablePage) and write the meta page through it (WriteMeta).
 //
 // The map may be longer than the file (the map size is the maximum
 // database size); touching a page beyond the end of the file would raise
@@ -45,6 +51,15 @@ import (
 // the whole database before every write, so it is not checked, as in C
 // and rlmdb. Every access is still bounds-checked against the slice.
 //
+// A writable map adds this process's own writer to those writers: it
+// writes the pages it allocated (free pages, which no snapshot reaches, or
+// new pages past the end of the last snapshot) through slices WritablePage
+// hands out, at most one per page (the engine's dirty list refuses a page
+// that overlaps one it holds), and the meta pages through WriteMeta.
+// Readers in this process see those pages only after a commit made them
+// part of a snapshot, just as they see pages written with pwrite (rlmdb
+// os::MapPage, whose contract the dirty list keeps here too).
+//
 // A DataMap is reference counted: the environment holds one reference
 // while the map is current, every transaction one while it runs, and the
 // mapping is removed when the last reference goes. That keeps slices of
@@ -58,6 +73,8 @@ import (
 type DataMap struct {
 	data    []byte
 	metaEnd int
+	// writable: mapped for writing too (MDB_WRITEMAP).
+	writable bool
 	// knownSize is the last known size of the data file (on Windows, with
 	// a reserved view, also the size the view is known to show).
 	knownSize atomic.Int64

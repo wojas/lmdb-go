@@ -216,6 +216,15 @@ func (l *Layout) SetTxnID(page []byte, txnid uint64) {
 // collapsed root to mdb_page_loose (1.0) instead of the free list (0.9).
 func (l *Layout) LoosensRebalancedRoot() bool { return l.Format == V10 }
 
+// SpillsWithWriteMap reports whether a write transaction with MDB_WRITEMAP
+// spills dirty pages when its dirty list runs out of room (0.9:
+// mdb_page_spill takes them from the end of the list, which then holds the
+// pages in the order they became dirty), or keeps no dirty list and never
+// spills (1.0, mdb.c 1.0 mdb_page_spill line 2560, mdb_page_dirty line
+// 2675). Which pages a later free makes loose depends on it. rlmdb
+// Layout::spills_with_write_map.
+func (l *Layout) SpillsWithWriteMap() bool { return l.Format == V09 }
+
 // DropsNamedDBsWithMain reports whether mdb_drop of the main DB first
 // deletes the named databases recorded in it and refuses with
 // MDB_DBIS_BUSY while one is open (1.0), instead of leaking their pages

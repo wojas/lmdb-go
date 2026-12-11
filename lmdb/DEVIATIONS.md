@@ -276,23 +276,41 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   reader slot, 64 MiB at the limit and 256 GiB at four billion (rlmdb
   row 60). An existing lock file with a larger table is still attached to
   with the count its size gives, as in C.
-* **Ignored flags.** `FixedMap`, `MapAsync` and `NoMemInit` are
-  accepted and ignored (`Flags` reports them), as in rlmdb: the map is
-  read-only and never at a fixed address.
-* **`WriteMap` without a writable map.** Pages are written with `pwrite`,
-  as without the flag, and the files are byte for byte those written
-  without it; C with the flag also extends the data file to the map size,
-  the port leaves it as long as a writer without the flag does. What the
-  flag changes through the API is C's (rlmdb `a3e2d28`): nested
-  transactions are refused (`BeginTxn` with a parent and `Txn.Sub` return
-  `BadTxn`, C 0.9's code, and the parent stays usable), `SetFlags` and
-  `UnsetFlags` cannot change it (`EINVAL`), a `Readonly` open drops it
-  (`Flags` does not report it). On OpenBSD an `Open` for writing with
-  `WriteMap` fails with `ENOTSUP`, before any file is touched: OpenBSD
-  keeps a file's maps apart from what `pwrite` writes, so a process that
-  took the flag but writes with `pwrite` would be the mixing of processes
-  with and without the flag that `lmdb.h` forbids, next to C processes
-  that write through their map (rlmdb `4b26033`). v1 used a writable map.
+* **Ignored flags.** `FixedMap` and `NoMemInit` are accepted and ignored
+  (`Flags` reports them), as in rlmdb: the map is never at a fixed
+  address, and new pages are always zero-filled.
+* **`WriteMap`** writes through a writable map, as v1 on C does (rlmdb
+  `6ef6656`): a write transaction's dirty pages are pages of the map, a
+  commit writes the meta page through it and syncs both with `msync`
+  (`MapAsync`: asynchronously, as in C; `Sync(false)` too), and the data
+  file is extended to the map size (on Windows a 1.0 file, whose map is a
+  reserved view, grows with the pages written, as in C 1.0 and as
+  without the flag); the pages are C's with the flag, page
+  for page (a 0.9 environment spills the pages dirtied last, a 1.0 one
+  never spills). What differs from v1 on C (rlmdb's decisions): the data file
+  is never shortened when the map is smaller than it (C's `ftruncate`
+  shortens it, rlmdb `KNOWN_C_BUGS.md` row 57); a failed sync of the meta
+  page puts the previous meta page back in the map and makes the
+  environment unusable (`Panic`), where C leaves the new page (row 41);
+  pages taken for the first time are zero-filled where C leaves what the
+  map held (bytes nothing reads); the `msync` of a meta page starts on an
+  OS page, so 1.0 environments of pages smaller than the OS's commit with
+  the flag, where C 1.0 fails every synced commit (row 85); on Windows a
+  synchronous commit also flushes the file after the meta page, which C
+  0.9 does not (row 86); a write transaction never has two views of one
+  page: should a damaged free list hand it a page, or overflow run, that
+  overlaps one it already has, it fails with `Corrupted` where C would
+  write both through the same memory. C 1.0's upstream build aborts on an
+  assertion at some commits with the flag (row 84); the port and C 1.0's
+  release builds commit them. What the flag changes through the API is C's
+  (rlmdb `a3e2d28`): nested transactions are refused (`BeginTxn` with a
+  parent and `Txn.Sub` return `BadTxn`, C 0.9's code, and the parent
+  stays usable), `SetFlags` and `UnsetFlags` cannot change it (`EINVAL`),
+  a `Readonly` open drops it (`Flags` does not report it). `lmdb.h`
+  forbids mixing processes with and without the flag on one environment;
+  where a file's maps and its descriptors share one page cache (Linux,
+  macOS, the BSDs but OpenBSD, Windows) that works all the same, on
+  OpenBSD it does not, for C processes and for this port alike.
 * **Settings before `Open`** (as lmdb-go v2): `NewEnv` does not create the
   environment; `SetMapSize`, `SetMaxReaders`, `SetMaxDBs`, `SetFlags`,
   `SetFormat` and `SetPageSize` are kept for `Open`, and `Flags` before

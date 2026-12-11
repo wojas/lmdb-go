@@ -47,7 +47,7 @@ func size(t *testing.T, f *os.File) int64 {
 
 func mustMap(t *testing.T, f *os.File, n int, metaEnd int, reserve bool) *DataMap {
 	t.Helper()
-	m, err := MapData(f, n, false, metaEnd, reserve)
+	m, err := MapData(f, n, false, metaEnd, reserve, false)
 	if err != nil {
 		t.Fatalf("map %d bytes (reserve %v): %v", n, reserve, err)
 	}
@@ -71,7 +71,7 @@ func TestDataMapBounds(t *testing.T) {
 	if err := WriteAt(f, fill(8192, 7), 0); err != nil {
 		t.Fatal(err)
 	}
-	if !MapNeedsFileLength(false) || MapNeedsFileLength(true) {
+	if !MapNeedsFileLength(false, false) || MapNeedsFileLength(true, false) || MapNeedsFileLength(true, true) {
 		t.Fatal("MapNeedsFileLength: 0.9's map needs the length, 1.0's not")
 	}
 	if err := ExtendFile(f, 1<<20); err != nil {
@@ -245,7 +245,7 @@ func TestReadOnlyHandleMapsWhatExists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := MapData(ro, 1<<20, false, 0, false)
+	m, err := MapData(ro, 1<<20, false, 0, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestReadOnlyHandleMapsWhatExists(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ro.Close()
-	if m, err := MapData(ro, 4096, false, 0, false); err == nil {
+	if m, err := MapData(ro, 4096, false, 0, false, false); err == nil {
 		m.Release()
 		t.Fatal("mapped an empty file")
 	}
@@ -287,7 +287,7 @@ func TestExtendFileNeverShortensTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := rwFile(t, path)
-	m, err := MapData(f, 1<<20, false, 0, false)
+	m, err := MapData(f, 1<<20, false, 0, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
