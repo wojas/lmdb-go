@@ -960,6 +960,43 @@ run there.
 | `8530349` (merged in `8d89e84`) | every Apple system built as macOS (`target_vendor = "apple"`: named semaphores, `F_FULLFSYNC`, `F_NOCACHE`); the SysV code of the macOS tests on macOS only (tvOS and watchOS have no `fork`) | Go has `darwin` and `ios` only, and `GOOS=ios` builds the darwin files, so iOS had macOS's locks and syncs already; one check named `darwin`: the `F_FULLFSYNC` after the meta page's `O_DSYNC` write (C's `__APPLE__` in `mdb_env_write_meta`) tested `runtime.GOOS == "darwin"`, false on iOS, now `sys.DSyncNeedsFdatasync` (`darwin` or `ios`). The SysV code stays in iOS builds (the SDK has `semget`; no iOS lock file uses it). Compile-checked: `ios/arm64` and `ios/amd64` vet, build and `go test -c` of both modules with cgo against Xcode's SDKs; without cgo the libraries compile (PLAN.md "Android, illumos, Solaris, iOS") |
 | `9f2140d` | rlmdb-capi's README rewritten as a user guide, its details moved to `rlmdb-capi/DETAILS.md`; `os/unix.rs`: one comment's pointer to that file | the comment of rlmdb's `DataMap` has no counterpart here (`sys.DataMap` cites no rlmdb-capi document); this port's pointers to sections that moved follow (`AGENTS.md` sources of truth, `lmdb/DEVIATIONS.md`) |
 
+## Sync with rlmdb bd52132..a790e921: write cursors, API safety
+
+Branch `t3/write-cursor-api-safety`: rlmdb's write-cursor steps and the
+safety work of its C API, checked against package `lmdb`. The other
+commits of the range are ported on other branches (`MDB_WRITEMAP`; the
+engine's robustness fixes, oracles and platforms).
+
+Measurements: `tests/bench/wscan_test.go` (`BenchmarkWriteCursor`: one
+`Cursor.Get` per iteration, 100 000 keys of 16 bytes with 100-byte
+values, or 10 000 keys with 10 duplicates of 32 bytes on sub-pages, as
+rlmdb's measurement of `c5f96b69`), Apple M6 (arm64, macOS, 16 KiB
+pages), Go 1.25, two test binaries run in turn in one session (8 rounds
+of 2 000 000 calls each), medians in ns/op; "after/before" is the port
+after over the port before (below 1: faster), "after/v1" the port after
+over lmdb-go v1 (`tests/cgolmdb`, below 1: the port is faster). No case
+allocates, before or after.
+
+| case | v1 | before | after | after/before | after/v1 |
+|---|---|---|---|---|---|
+| write txn, `Next` | 27.6 | 52.0 | 23.4 | 0.45 | 0.85 |
+| write txn, `Prev` | 27.3 | 51.3 | 23.5 | 0.46 | 0.86 |
+| write txn with every leaf dirty, `Next` | 27.8 | 40.4 | 18.7 | 0.46 | 0.67 |
+| DUPSORT, write txn, `Next` | 29.6 | 67.7 | 35.5 | 0.52 | 1.20 |
+| DUPSORT, write txn, `Prev` | 29.3 | 67.1 | 40.3 | 0.60 | 1.37 |
+| DUPSORT, write txn, `NextNoDup` | 32.4 | 75.7 | 40.0 | 0.53 | 1.23 |
+| DUPSORT, write txn, `Set` then `NextDup` to the end | 38.4 | 79.0 | 47.0 | 0.59 | 1.22 |
+| read txn, `Next` | 27.6 | 13.0 | 12.7 | 0.98 | 0.46 |
+| DUPSORT, read txn, `Next` | 30.0 | 22.0 | 22.3 | 1.01 | 0.74 |
+
+| rlmdb | what | here |
+|---|---|---|
+| `9c6e2d30` | a write cursor's `MDB_NEXT`, `MDB_PREV` and their `_DUP` / `_NODUP` forms step within its leaf on its own state, without building read cursors for the whole stack and storing them back | the port had the cost (above: "before"); ported: `Txn.stepInPlace` (`wcursor.go`), `stepOnPage` and `neighbourOnPage` (`cursor.go`; `itemInLeaf` takes the cursor's flags and key size instead of the read cursor), tried first by `writeCursorGet`; the general path is `writeCursorGetGeneral`. rlmdb's test: `TestStepsInPlaceMatchTheGeneralPath` (`wcursor_step_test.go`: mixed sequences, two cursors in the same state, one through each path, every result and the whole cursor state compared, both formats, 512-byte to 16 KiB pages, nested transactions, spilled pages; mistakes injected in each branch make it fail); `TestCursorStress` with `LMDB_TEST_STRESS=1` passes |
+| `c5f96b69` | the same in trees with duplicates: the sub-cursor's step on its page, the main cursor's to a neighbour with a single data item | ported (`stepInPlace`'s DUPSORT part); the test's trees with duplicates, fixed-size and integer duplicates |
+| `84bcf7cd` | the same onto a neighbour whose duplicates are on a sub-page | ported (`enterSubpage`; `subpageDB` and `dupOrder` taken out of `xcursorInit1`, which uses them) |
+| `ca9e4183` | `mdb_cursor_get` on a write cursor asks whether it was positioned only for `MDB_PREV_MULTIPLE` | not applicable: package `lmdb`'s `Cursor.Get` asks nothing of the cursor before the operation |
+| `b6e2a4f9` | comments of the above in plain language | taken over in the comments of the ported functions |
+
 ## Open items
 
 * `MemLock` doubles as the test stand-in for the lock file; the real

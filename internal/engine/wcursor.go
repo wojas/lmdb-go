@@ -491,6 +491,178 @@ func (t *Txn) readOp(c cref, f func(mc, mx *rcursor) error) error {
 	return err
 }
 
+// stepInPlace steps the main cursor of slot in place: MDB_NEXT, MDB_PREV
+// and their _DUP and _NODUP forms (op), when the step stays on the
+// cursor's leaf, or in a tree with duplicates on the sub-cursor's page.
+// The result is what readOp with cursorNext or cursorPrev gives in these
+// cases, without building read cursors for the whole stacks and storing
+// them back: only the pages stepped on are looked up (a dirty one through
+// its slot in the dirty list, which is kept for the next step), and only
+// the index that moves changes; after such a step the read path stores the
+// flags, the other levels and the walks back unchanged. rlmdb's
+// step_in_place (rlmdb 9c6e2d30, c5f96b69, 84bcf7cd).
+//
+// ok is false, with nothing changed, where the step cannot be made in
+// place; the caller then takes the general path from the same state: a
+// cursor not on an item, after a delete or past an end, the end of a page,
+// an item on overflow pages, a step into a key's duplicates in a sub-DB, a
+// page that cannot be read.
+//
+// Trees without duplicates: the read path's step within a page
+// (stepInLeaf), through stepOnPage. Trees with duplicates, the steps of
+// cursorNext and cursorPrev:
+//
+//   - On a key with duplicates, MDB_NEXT, MDB_PREV and the _DUP forms move
+//     the sub-cursor to the next or previous duplicate on its page (the
+//     sub-page inside the leaf node, or the sub-cursor's leaf in a sub-DB);
+//     the _NODUP forms move the main cursor to the neighbouring key.
+//   - On a key with a single data item, MDB_NEXT, MDB_PREV and the _NODUP
+//     forms move the main cursor to the neighbouring key; the _DUP forms
+//     take the general path.
+//
+// A move of the main cursor to the neighbouring key is made in place if
+// that key has a single data item (coming from a key with a single data
+// item too, the sub-cursor is marked unpositioned, as resetSub does on the
+// read path; coming from a key with duplicates, the sub-cursor is left
+// alone), or if its duplicates are on a sub-page (the sub-cursor is set up
+// there on the first duplicate for a forward step, the last for a
+// backward one, as readPosition does: enterSubpage).
+//
+// The difference from the general path: that one re-reads the page number
+// of every level of both stacks from the page headers, and fails if one of
+// those pages cannot be read. This makes the same check for the pages it
+// steps on only, and does not read a sub-cursor it marks unpositioned or
+// sets up anew. That matters only in a damaged file (a page whose header
+// names another page, a sub-cursor's page that cannot be read), where
+// this keeps the cursor's page numbers as they are and the general path
+// replaces them with what the headers say, or fails.
+//
+// e is the transaction's view of the cursor's database (its mc_db and
+// mc_dbx, as dbAndCmp reads them for a main cursor).
+func (t *Txn) stepInPlace(slot int, e *txnDB, op format.CursorOp) (key, data []byte, ok bool) {
+	forward := op == format.Next || op == format.NextDup || op == format.NextNoDup
+	s := &t.w.cursors.slots[slot]
+	w := &s.main
+	top := w.top
+	if w.flags&(cInitialized|cEOF|cDel) != cInitialized || w.subp ||
+		w.db != (dbRef{i: w.dbi}) || top >= w.snum {
+		return nil, nil, false
+	}
+	pgno := w.pg[top]
+	leaf, found, err := t.pageAndSlot(pgno, w.pgSlot[top])
+	if err != nil || leaf.Pgno() != pgno {
+		return nil, nil, false
+	}
+	if uint32(e.db.Flags)&format.DupSort == 0 {
+		k, d, ki, ok := stepOnPage(leaf, w.ki[top], w.flags, &e.db, forward)
+		if !ok {
+			return nil, nil, false
+		}
+		w.ki[top] = ki
+		w.pgSlot[top] = found
+		return k, d, true
+	}
+	if !s.hasX || !leaf.IsLeaf() || leaf.IsLeaf2() {
+		return nil, nil, false
+	}
+	x := &s.x
+	node, ok := leaf.Node(int(w.ki[top]))
+	if !ok {
+		return nil, nil, false
+	}
+	dupsOp := op == format.NextDup || op == format.PrevDup
+	nodupOp := op == format.NextNoDup || op == format.PrevNoDup
+	if node.IsDupData() && !nodupOp {
+		// Move the sub-cursor to the next or previous duplicate on its
+		// page.
+		key, ok := node.Key()
+		xc := &x.c
+		xtop := xc.top
+		if !ok || xc.flags&cInitialized == 0 || xc.db != (dbRef{sub: true, i: slot}) || xtop >= xc.snum {
+			return nil, nil, false
+		}
+		var xpage format.Page
+		xfound := noSlot
+		if xc.subp {
+			if xtop != 0 || node.Flags()&(format.FDupData|format.FSubData) != format.FDupData {
+				return nil, nil, false
+			}
+			sub, ok := node.InlineData()
+			if !ok {
+				return nil, nil, false
+			}
+			if xpage, ok = format.NewPage(sub, node.L); !ok {
+				return nil, nil, false
+			}
+		} else {
+			xpgno := xc.pg[xtop]
+			if xpage, xfound, err = t.pageAndSlot(xpgno, xc.pgSlot[xtop]); err != nil || xpage.Pgno() != xpgno {
+				return nil, nil, false
+			}
+		}
+		dup, _, xki, ok := stepOnPage(xpage, xc.ki[xtop], xc.flags, &x.db, forward)
+		if !ok {
+			return nil, nil, false
+		}
+		xc.ki[xtop] = xki
+		if !xc.subp {
+			xc.pgSlot[xtop] = xfound
+		}
+		w.pgSlot[top] = found
+		return key, dup, true
+	}
+	if !node.IsDupData() && dupsOp {
+		return nil, nil, false
+	}
+	// Move the main cursor to the neighbouring key, if that key has a
+	// single data item.
+	if k, d, ki, ok := neighbourOnPage(leaf, w.ki[top], w.flags, &e.db, forward); ok {
+		if !node.IsDupData() {
+			// As resetSub: the sub-cursor is no longer on an item.
+			x.c.flags &^= cInitialized | cEOF
+		}
+		w.ki[top] = ki
+		w.pgSlot[top] = found
+		return k, d, true
+	}
+	// Otherwise move it to a neighbouring key whose duplicates are on a
+	// sub-page; the sub-cursor goes to their first duplicate (forward) or
+	// their last.
+	ki := int(w.ki[top])
+	if forward {
+		ki++
+	} else if ki--; ki < 0 {
+		return nil, nil, false
+	}
+	next, ok := leaf.Node(ki)
+	if !ok {
+		return nil, nil, false
+	}
+	xdb, xcmp, xki, xflags, dup, ok := enterSubpage(next, uint32(e.db.Flags), x.cmp, forward)
+	if !ok {
+		return nil, nil, false
+	}
+	key, ok = next.Key()
+	if !ok {
+		return nil, nil, false
+	}
+	// The state the general path leaves in the sub-cursor (readPosition:
+	// xcursorInit1, then cursorFirst or cursorLast, stored back by
+	// writeBack); after a step from a key with a single data item, this
+	// takes the place of resetSub.
+	xc := &x.c
+	xc.flags = xflags
+	xc.snum, xc.top = 1, 0
+	xc.ki[0] = xki
+	xc.subp = true
+	xc.pg[0] = subpageNo
+	xc.walk = walk{}
+	x.db, x.cmp = xdb, xcmp
+	w.ki[top] = uint16(ki)
+	w.pgSlot[top] = found
+	return key, dup, true
+}
+
 // descend is mdb_page_search and mdb_page_search_root on the stack of the
 // unpositioned write cursor w itself (see seeksInPlace): put the root of
 // the tree db (not P_INVALID) on the stack and descend to the leaf for key

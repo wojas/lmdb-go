@@ -113,6 +113,9 @@ type wstate struct {
 	// cursorBackup is the parent's cursors as they were when this nested
 	// transaction began (mc_backup).
 	cursorBackup []backupSlot
+	// stepsInPlace counts the cursor steps writeCursorGet took in place
+	// (stepInPlace), for the tests to see that they exercise them.
+	stepsInPlace uint64
 	// rc, rx are the scratch read cursors of readOp; reclaimCur that of
 	// reclaimRun.
 	rc, rx     rcursor
@@ -1033,12 +1036,32 @@ func (t *Txn) writeCursorGet(c *Cursor, key, data []byte, op format.CursorOp) ([
 		return nil, nil, err
 	}
 	switch op {
+	case format.Next, format.NextDup, format.NextNoDup, format.Prev, format.PrevDup, format.PrevNoDup:
+		// A step within the leaf, the common case of a scan, without
+		// building read cursors for the whole stack. The check of
+		// checkCursorDB, on the view the step then uses.
+		dbi := t.w.cursors.slots[slot].main.dbi
+		e := t.dbe(dbi)
+		if e.state&dbStale != 0 && e.seq != t.env.dbis.seqOf(dbi) {
+			return nil, nil, format.BadDBI
+		}
+		if k, v, ok := t.stepInPlace(slot, e, op); ok {
+			t.w.stepsInPlace++
+			return k, v, nil
+		}
 	case format.GetCurrent, format.FirstDup, format.LastDup, format.GetMultiple:
 	default:
 		if err := t.checkCursorDB(slot); err != nil {
 			return nil, nil, err
 		}
 	}
+	return t.writeCursorGetGeneral(c, slot, key, data, op)
+}
+
+// writeCursorGetGeneral is the general path of writeCursorGet, after its
+// checks: run op on read cursors built from the state of the cursor in
+// slot (and its sub-cursor), then store their state back.
+func (t *Txn) writeCursorGetGeneral(c *Cursor, slot int, key, data []byte, op format.CursorOp) ([]byte, []byte, error) {
 	cr := mainRef(slot)
 	e := t.dbe(t.cur(cr).dbi)
 	hasX, err := t.readCursors(cr, &c.mc, &c.mx)
