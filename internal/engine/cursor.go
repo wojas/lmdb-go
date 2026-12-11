@@ -561,27 +561,40 @@ func xcursorInit1(mc, mx *rcursor, node format.Node) error {
 		if !ok {
 			return format.Corrupted
 		}
-		mx.db = format.DB{Depth: 1, LeafPages: 1, Entries: uint64(fp.NumKeys()), Root: fp.Pgno()}
+		mx.db = subpageDB(uint32(mc.db.Flags), fp)
 		mx.subpage = data
 		mx.snum = 1
 		mx.top = 0
 		mx.flags = cInitialized | cSub
 		mx.pg[0] = data
 		mx.ki[0] = 0
-		parentFlags := uint32(mc.db.Flags)
-		if parentFlags&format.DupFixed != 0 {
-			mx.db.Flags = uint16(format.DupFixed)
-			mx.db.Pad = uint32(fp.Pad())
-			if parentFlags&format.IntegerDup != 0 {
-				mx.db.Flags |= uint16(format.IntegerKey)
-			}
+	}
+	mx.cmp = dupOrder(mx.cmp, &mx.db)
+	return nil
+}
+
+// subpageDB is the record mdb_xcursor_init1 gives a sub-cursor on the
+// sub-page fp of a tree with flags parentFlags.
+func subpageDB(parentFlags uint32, fp format.Page) format.DB {
+	db := format.DB{Depth: 1, LeafPages: 1, Entries: uint64(fp.NumKeys()), Root: fp.Pgno()}
+	if parentFlags&format.DupFixed != 0 {
+		db.Flags = uint16(format.DupFixed)
+		db.Pad = uint32(fp.Pad())
+		if parentFlags&format.IntegerDup != 0 {
+			db.Flags |= uint16(format.IntegerKey)
 		}
 	}
-	// #if UINT_MAX < SIZE_MAX: 8-byte integer duplicates are size_t's.
-	if mx.cmp.IsInt() && mx.db.Pad == 8 {
-		mx.cmp = format.Clong
+	return db
+}
+
+// dupOrder is the duplicate order cmp of a sub-cursor with record db, as
+// mdb_xcursor_init1 leaves it: "#if UINT_MAX < SIZE_MAX", 8-byte integer
+// duplicates are size_t's.
+func dupOrder(cmp format.Comparator, db *format.DB) format.Comparator {
+	if cmp.IsInt() && db.Pad == 8 {
+		return format.Clong
 	}
-	return nil
+	return cmp
 }
 
 // reenterDups: before a move enters the sub-cursor mx of a main cursor mc
@@ -727,21 +740,22 @@ func cursorLastForAppend(t *Txn, mc, mx *rcursor) (key, data []byte, ok bool, er
 }
 
 // itemInLeaf is what readPosition returns for item ki of mp (the top page
-// of mc), if that needs neither the sub-cursor nor overflow pages; ok is
-// false if it does, and also where the general path would fail.
-func itemInLeaf(mc *rcursor, mp format.Page, ki int) (key, data []byte, ok bool) {
+// of a cursor with flags and LEAF2 key size ksize, mc_db->md_pad), if that
+// needs neither the sub-cursor nor overflow pages; ok is false if it does,
+// and also where the general path would fail.
+func itemInLeaf(mp format.Page, ki int, flags uint8, ksize int) (key, data []byte, ok bool) {
 	if !mp.IsLeaf() {
 		return nil, nil, false
 	}
 	if mp.IsLeaf2() {
-		k, ok := mp.Leaf2Key(ki, mc.leaf2KSize())
+		k, ok := mp.Leaf2Key(ki, ksize)
 		return k, nil, ok
 	}
 	leaf, ok := mp.Node(ki)
 	if !ok || leaf.Flags()&(format.FDupData|format.FBigData) != 0 {
 		return nil, nil, false
 	}
-	if mc.flags&cSub != 0 {
+	if flags&cSub != 0 {
 		k, ok := leaf.Key()
 		return k, nil, ok
 	}
@@ -767,11 +781,84 @@ func stepInLeaf(mc *rcursor, forward bool) (key, data []byte, ok bool) {
 		}
 		ki--
 	}
-	key, data, ok = itemInLeaf(mc, mc.topPage(), ki)
+	key, data, ok = itemInLeaf(mc.topPage(), ki, mc.flags, mc.leaf2KSize())
 	if ok {
 		mc.setKiTop(ki)
 	}
 	return key, data, ok
+}
+
+// stepOnPage is stepInLeaf for a cursor known only by its top page mp,
+// its index ki there, its flags and its tree's record db: the step a write
+// cursor takes on its leaf without building a read cursor for its whole
+// stack (Txn.stepInPlace). stepInLeaf reads nothing but the top page, so
+// this gives the same answer as on the full cursor. Returns the item and
+// the new index; ok false if the general path must take the step.
+func stepOnPage(mp format.Page, ki uint16, flags uint8, db *format.DB, forward bool) (key, data []byte, nki uint16, ok bool) {
+	if flags&(cInitialized|cEOF|cDel) != cInitialized || uint32(db.Flags)&format.DupSort != 0 {
+		return nil, nil, 0, false
+	}
+	return neighbourOnPage(mp, ki, flags, db, forward)
+}
+
+// neighbourOnPage is the neighbour of item ki on leaf mp (forward: the
+// next item, else the previous one) and its index, if it is an item whose
+// key and data are in the page (for the main cursor of a MDB_DUPSORT tree:
+// a key with a single data item); ok false otherwise (a key with
+// duplicates, whose sub-cursor the general path sets up, data on overflow
+// pages, the end of the page). The caller has checked what stepInLeaf
+// checks of the cursor's flags. What cursorNext / cursorPrev then read at
+// the new position (readPosition) is what this returns. rlmdb's
+// step_on_page and single_neighbour_on_page.
+func neighbourOnPage(mp format.Page, ki uint16, flags uint8, db *format.DB, forward bool) (key, data []byte, nki uint16, ok bool) {
+	i := int(ki)
+	if forward {
+		i++
+	} else {
+		if i == 0 {
+			return nil, nil, 0, false
+		}
+		i--
+	}
+	key, data, ok = itemInLeaf(mp, i, flags, int(db.Pad))
+	// i < NUMKEYS when ok, so it fits an indx_t.
+	return key, data, uint16(i), ok
+}
+
+// enterSubpage is what a step of the main cursor onto node does to the
+// sub-cursor in a MDB_DUPSORT tree of flags parentFlags, when node is a
+// key whose duplicates are on a sub-page: on the general path readPosition
+// runs mdb_xcursor_init1 and then cursorFirst (forward) or cursorLast on
+// the sub-page, which read nothing but the sub-page, so the result follows
+// from the node alone. cmp is the order the sub-cursor had. Returns the
+// sub-cursor's record, its order, its index and flags on the sub-page, and
+// the duplicate there; ok false where the general path must do the step
+// (node holds no sub-page, the sub-page is empty or damaged, the item is
+// not a plain duplicate). rlmdb's enter_subpage.
+func enterSubpage(node format.Node, parentFlags uint32, cmp format.Comparator, forward bool) (
+	db format.DB, xcmp format.Comparator, xki uint16, xflags uint8, dup []byte, ok bool) {
+	if node.Flags()&(format.FDupData|format.FSubData|format.FBigData) != format.FDupData {
+		return
+	}
+	data, ok := node.InlineData()
+	if !ok {
+		return
+	}
+	fp, ok := format.NewPage(data, node.L)
+	if !ok {
+		return
+	}
+	db = subpageDB(parentFlags, fp)
+	ki := 0
+	xflags = cInitialized | cSub
+	if !forward {
+		if ki = fp.NumKeys() - 1; ki < 0 {
+			return db, cmp, 0, 0, nil, false
+		}
+		xflags |= cEOF
+	}
+	dup, _, ok = itemInLeaf(fp, ki, xflags, int(db.Pad))
+	return db, dupOrder(cmp, &db), uint16(ki), xflags, dup, ok
 }
 
 // cursorNext is mdb_cursor_next for op in Next, NextDup, NextNoDup.

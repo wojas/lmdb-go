@@ -39,6 +39,9 @@ const (
 	// is defined in this test (no writes between the cursor's snapshot and
 	// its use): both run in this process, each with its own result.
 	differs
+	// v1Hangs: v1 waits for ever (C waits for a lock its own thread
+	// holds); it is not run. The port returns an error.
+	v1Hangs
 )
 
 // expectation is what a case returns: want on the port, and on v1 want
@@ -54,6 +57,7 @@ func same(want string) expectation         { return expectation{kind: agree, wan
 func v1fails(want string) expectation      { return expectation{kind: v1Fails, want: want} }
 func undefined(want string) expectation    { return expectation{kind: v1Undefined, want: want} }
 func deviates(v1, port string) expectation { return expectation{kind: differs, want: port, wantV1: v1} }
+func v1hangs(want string) expectation      { return expectation{kind: v1Hangs, want: want} }
 
 // expected are the cases of ../misuse/cgo (Cases) and what they return.
 var expected = map[string]expectation{
@@ -137,6 +141,12 @@ var expected = map[string]expectation{
 	"txn-rw-commit/Commit": same("err mdb_txn_commit: EINVAL"),
 	"txn-rw-commit/Abort":  same("ok"),
 	"txn-rw-abort/Put":     same("err mdb_put: EINVAL"),
+
+	// rlmdb's C API returns EDEADLK and EINVAL here (rlmdb de5cb947,
+	// 0f5cc25a). C begins a child that takes its limits from the other
+	// environment and its state from the parent's.
+	"txn-rw-open/BeginTxn-write":     v1hangs("err mdb_txn_begin: EDEADLK"),
+	"txn-rw-open/BeginTxn-other-env": undefined("err mdb_txn_begin: EINVAL"),
 }
 
 // The environment variables that make the test binary run one case of v1

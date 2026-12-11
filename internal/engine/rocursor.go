@@ -190,10 +190,11 @@ func (c *Cursor) Get(key, data []byte, op format.CursorOp) (k, v []byte, err err
 	if t.state != txnActive {
 		return nil, nil, format.BadTxn
 	}
-	// MDB_NEXT within a page needs none of the dispatch: scans call it
-	// once per item.
-	if op == format.Next {
-		if k, v, ok := stepInLeaf(&c.mc, true); ok {
+	// MDB_NEXT and MDB_PREV within a page need none of the dispatch:
+	// scans call them once per item. stepInLeaf leaves trees with
+	// duplicates (hasX) to the general path.
+	if (op == format.Next || op == format.Prev) && !c.hasX {
+		if k, v, ok := stepInLeaf(&c.mc, op == format.Next); ok {
 			return k, v, nil
 		}
 	}

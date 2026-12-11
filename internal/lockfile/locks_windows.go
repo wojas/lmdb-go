@@ -112,3 +112,7 @@ func gone(err error) error {
 	}
 	return err
 }
+
+// writerBelongsToThread is Region.WriterBelongsToThread: a named mutex
+// belongs to the thread that waited for it.
+func writerBelongsToThread(*Layout) bool { return true }

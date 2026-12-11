@@ -481,6 +481,14 @@ func (env *Env) SetMaxDBs(size int) error {
 // are terminated explicitly.  Unterminated transactions can adversly effect
 // database performance and cause the database to grow until the map is full.
 //
+// A write transaction (no parent, Readonly not set) on an OS thread that
+// has a write transaction of env open fails with EDEADLK: it would wait
+// for itself (C LMDB and lmdb-go v1 wait for ever; an Update inside an
+// Update is the common case).  Use Txn.Sub for a nested transaction.
+// Without a lock file (NoLock) on OpenBSD, illumos and Solaris the thread
+// is not told apart: there such a transaction waits for ever.  A parent of
+// another environment is EINVAL.
+//
 // See mdb_txn_begin.
 func (env *Env) BeginTxn(parent *Txn, flags uint) (*Txn, error) {
 	txn, err := beginTxn(env, parent, flags)

@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"runtime"
 	"syscall"
 
 	"github.com/PowerDNS/lmdb-go/internal/format"
@@ -113,6 +114,9 @@ type wstate struct {
 	// cursorBackup is the parent's cursors as they were when this nested
 	// transaction began (mc_backup).
 	cursorBackup []backupSlot
+	// stepsInPlace counts the cursor steps writeCursorGet took in place
+	// (stepInPlace), for the tests to see that they exercise them.
+	stepsInPlace uint64
 	// rc, rx are the scratch read cursors of readOp; reclaimCur that of
 	// reclaimRun.
 	rc, rx     rcursor
@@ -153,6 +157,9 @@ type wstate struct {
 	dupRec         [format.DBSize]byte
 	// unlock releases the writer locks (top-level transactions).
 	locked bool
+	// thread is the OS thread that began a top-level transaction (0 if
+	// unknown; thread.go).
+	thread uint64
 }
 
 // beginWrite is mdb_txn_begin(env, NULL, 0). The transaction is the
@@ -160,10 +167,22 @@ type wstate struct {
 // transaction as C reuses me_txn0: callers must not use a Txn after its
 // Commit or Abort (package lmdb drops its reference then, as lmdb-go did
 // with C's).
-func (e *Env) beginWrite() (*Txn, error) {
+func (e *Env) beginWrite() (txn *Txn, err error) {
 	if e.isReadOnly() {
 		return nil, syscall.EACCES
 	}
+	// The goroutine stays on its thread until the transaction ends; a
+	// thread with a write transaction of this handle open gets EDEADLK
+	// (thread.go).
+	thread, err := e.pinWriter()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			runtime.UnlockOSThread()
+		}
+	}()
 	// Keeps the environment (its lock region) from being torn down by a
 	// concurrent Close until the transaction holds its own map.
 	pin, err := e.pin()
@@ -253,6 +272,8 @@ func (e *Env) beginWrite() (*Txn, error) {
 	w.dropped = w.dropped[:0]
 	w.parents, w.parent, w.child, w.cursorBackup = nil, nil, nil, nil
 	w.locked = true
+	w.thread = thread
+	e.writerThread.Store(thread)
 	return t, nil
 }
 
@@ -337,6 +358,7 @@ func (t *Txn) end(keep bool) error {
 		m := t.dmap
 		t.dmap = nil
 		err := e.lock.UnlockWriter()
+		e.unpinWriter(err)
 		e.writerMu.Unlock()
 		if testHookWriterUnlocked != nil {
 			testHookWriterUnlocked(e)
@@ -477,6 +499,17 @@ func (t *Txn) commitWrite() error {
 	if w.flags&txnFinished != 0 {
 		return format.BadTxn
 	}
+	if t.onOtherThread() {
+		// Ends the transaction without committing it; the writer lock
+		// stays with the thread that began it (thread.go).
+		if w.child != nil {
+			w.child.abortWrite()
+		}
+		if uerr := t.end(false); uerr != nil {
+			return fmt.Errorf("%w: %w", ErrOtherThread, uerr)
+		}
+		return ErrOtherThread
+	}
 	if w.flags&txnHasChild != 0 {
 		if err := w.child.commitWrite(); err != nil {
 			_ = t.end(false)
@@ -525,6 +558,11 @@ func (t *Txn) Prepare() (ended bool, err error) {
 		return false, format.TxnPending
 	case w.flags&txnFinished != 0:
 		return true, format.BadTxn
+	}
+	if t.onOtherThread() {
+		// Changes nothing: the transaction stays open for its own thread,
+		// which may still commit or abort it (thread.go).
+		return false, ErrOtherThread
 	}
 	if w.flags&txnHasChild != 0 {
 		if err := w.child.commitWrite(); err != nil {
@@ -1033,12 +1071,32 @@ func (t *Txn) writeCursorGet(c *Cursor, key, data []byte, op format.CursorOp) ([
 		return nil, nil, err
 	}
 	switch op {
+	case format.Next, format.NextDup, format.NextNoDup, format.Prev, format.PrevDup, format.PrevNoDup:
+		// A step within the leaf, the common case of a scan, without
+		// building read cursors for the whole stack. The check of
+		// checkCursorDB, on the view the step then uses.
+		dbi := t.w.cursors.slots[slot].main.dbi
+		e := t.dbe(dbi)
+		if e.state&dbStale != 0 && e.seq != t.env.dbis.seqOf(dbi) {
+			return nil, nil, format.BadDBI
+		}
+		if k, v, ok := t.stepInPlace(slot, e, op); ok {
+			t.w.stepsInPlace++
+			return k, v, nil
+		}
 	case format.GetCurrent, format.FirstDup, format.LastDup, format.GetMultiple:
 	default:
 		if err := t.checkCursorDB(slot); err != nil {
 			return nil, nil, err
 		}
 	}
+	return t.writeCursorGetGeneral(c, slot, key, data, op)
+}
+
+// writeCursorGetGeneral is the general path of writeCursorGet, after its
+// checks: run op on read cursors built from the state of the cursor in
+// slot (and its sub-cursor), then store their state back.
+func (t *Txn) writeCursorGetGeneral(c *Cursor, slot int, key, data []byte, op format.CursorOp) ([]byte, []byte, error) {
 	cr := mainRef(slot)
 	e := t.dbe(t.cur(cr).dbi)
 	hasX, err := t.readCursors(cr, &c.mc, &c.mx)

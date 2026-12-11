@@ -24,7 +24,9 @@ import (
 // in this process and in other processes, waits meanwhile; read
 // transactions are not blocked.  As for any write transaction, Prepare,
 // Commit and Abort must run on the OS thread that began it (see
-// ErrTxnWrongThread).
+// ErrTxnWrongThread): on another thread, where the writer mutex belongs to
+// a thread, Prepare returns an error wrapping ErrTxnWrongThread and leaves
+// the transaction open.
 //
 // Prepare does not end the transaction, so it may be called in Update,
 // UpdateLocked and RunTxn: the transaction is then committed if the

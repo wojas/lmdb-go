@@ -111,13 +111,21 @@ func (c *Cursor) Renew(txn *Txn) error {
 		// corrupts memory).
 		return errInvalid("mdb_cursor_renew")
 	}
+	// A cursor that its transaction's end or reset detached is in no list
+	// (DetachAll emptied it): the old transaction's list is not touched,
+	// since another goroutine may use that transaction by now (rlmdb
+	// 9f032fc1: renewing such a cursor raced with the old transaction's
+	// next uses).
+	detached := c._c.Owner()&engine.OwnerDetached != 0
 	// mdb_cursor_renew is mdb_cursor_open into the cursor; not through
 	// the old transaction, whose state may serve another one by now.
 	err := txn._txn.OpenCursorInto(c._c, c._c.DBI())
 	if err != nil {
 		return txn.dbiErr("mdb_cursor_renew", err)
 	}
-	c.txn.cursors.Remove(c._c)
+	if !detached {
+		c.txn.cursors.Remove(c._c)
+	}
 	c.txn = txn
 	c.attach()
 	return nil
