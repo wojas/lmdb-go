@@ -316,6 +316,10 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
 * **`Cursor.Renew`** is `EINVAL` for a cursor of a write transaction, onto
   a write transaction, and onto a transaction of another environment (C
   does not check the last one and writes past its cursor).
+* **A parent of another environment.** `Env.BeginTxn` with a parent
+  transaction of another `Env` is `EINVAL` (rlmdb `0f5cc25a`). C, and v1,
+  begin a child that takes its state from the parent's environment and
+  its limits from the other one.
 * **Transactions that outlive `Env.Close`.** C requires every transaction
   to end before `mdb_env_close` (v1 then used freed C memory). Here `Close`
   stops new transactions and `Renew` (`EINVAL`), and a transaction that

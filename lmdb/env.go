@@ -486,7 +486,8 @@ func (env *Env) SetMaxDBs(size int) error {
 // for itself (C LMDB and lmdb-go v1 wait for ever; an Update inside an
 // Update is the common case).  Use Txn.Sub for a nested transaction.
 // The check needs the thread's id, which is not read on OpenBSD, illumos
-// and Solaris: there such a transaction waits for ever.
+// and Solaris: there such a transaction waits for ever.  A parent of
+// another environment is EINVAL.
 //
 // See mdb_txn_begin.
 func (env *Env) BeginTxn(parent *Txn, flags uint) (*Txn, error) {

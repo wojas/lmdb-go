@@ -98,8 +98,10 @@ type Txn struct {
 // write transaction.
 func beginTxn(env *Env, parent *Txn, flags uint) (*Txn, error) {
 	e := env.eng.Load()
-	if parent != nil && (e == nil || parent.ended()) {
-		// An ended parent, or one that outlived Env.Close.
+	if parent != nil && (e == nil || parent.ended() || parent.env != env) {
+		// An ended parent, one that outlived Env.Close, or one of another
+		// environment (C begins a child that mixes the two; rlmdb's C
+		// API returns EINVAL, rlmdb 0f5cc25a).
 		return nil, errInvalid("mdb_txn_begin")
 	}
 	if e == nil {

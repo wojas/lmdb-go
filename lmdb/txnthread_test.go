@@ -206,3 +206,23 @@ func TestEnv_BeginTxn_secondOnThread(t *testing.T) {
 		clean(env, t)
 	}
 }
+
+// A parent of another environment is EINVAL (rlmdb 0f5cc25a; C begins a
+// child that mixes the two environments).
+func TestEnv_BeginTxn_parentOfOtherEnv(t *testing.T) {
+	env := setup(t)
+	defer clean(env, t)
+	env2 := setup(t)
+	defer clean(env2, t)
+	err := env.Update(func(parent *Txn) error {
+		child, err := env2.BeginTxn(parent, 0)
+		if !IsErrnoSys(err, syscall.EINVAL) || child != nil {
+			t.Errorf("BeginTxn with a parent of another environment: %v", err)
+		}
+		// The parent is still usable.
+		return parent.Sub(func(*Txn) error { return nil })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

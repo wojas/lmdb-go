@@ -566,13 +566,28 @@ var Cases = map[string]Case{
 		return outcome(t.Put(e.db, []byte("x"), []byte("y"), 0))
 	},
 
-	// A transaction begun where it cannot be (rlmdb de5cb947): a second
-	// write transaction on the thread of an open one, which would wait for
-	// itself.
+	// Transactions begun where they cannot be (rlmdb de5cb947, 0f5cc25a):
+	// a second write transaction on the thread of an open one, which
+	// would wait for itself, and a parent of another environment.
 	"txn-rw-open/BeginTxn-write": func(e *Env) string {
 		t := e.rw()
 		defer t.Abort()
 		_, err := e.env.BeginTxn(nil, 0)
+		return outcome(err)
+	},
+	"txn-rw-open/BeginTxn-other-env": func(e *Env) string {
+		dir, err := os.MkdirTemp("", "misuse-other-env")
+		check(err)
+		defer os.RemoveAll(dir)
+		other, err := Open(dir)
+		check(err)
+		defer other.Close()
+		t := e.rw()
+		defer t.Abort()
+		child, err := other.env.BeginTxn(t, 0)
+		if child != nil {
+			child.Abort()
+		}
 		return outcome(err)
 	},
 }

@@ -142,8 +142,11 @@ var expected = map[string]expectation{
 	"txn-rw-commit/Abort":  same("ok"),
 	"txn-rw-abort/Put":     same("err mdb_put: EINVAL"),
 
-	// rlmdb's C API returns EDEADLK here (rlmdb de5cb947).
-	"txn-rw-open/BeginTxn-write": v1hangs("err mdb_txn_begin: EDEADLK"),
+	// rlmdb's C API returns EDEADLK and EINVAL here (rlmdb de5cb947,
+	// 0f5cc25a). C begins a child that takes its limits from the other
+	// environment and its state from the parent's.
+	"txn-rw-open/BeginTxn-write":     v1hangs("err mdb_txn_begin: EDEADLK"),
+	"txn-rw-open/BeginTxn-other-env": undefined("err mdb_txn_begin: EINVAL"),
 }
 
 // The environment variables that make the test binary run one case of v1
