@@ -368,7 +368,8 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
     open transaction again). Read-only and nested transactions begin as
     before; other threads wait.
   * Where the lock file's writer mutex belongs to the thread that took
-    it, Linux, FreeBSD and Windows, `Commit` on another thread commits
+    it, Linux, FreeBSD, illumos, Solaris and Windows, `Commit` on another
+    thread commits
     nothing: the transaction ends as after a failed commit, and `Commit`
     returns an error wrapping `ErrTxnWrongThread` and the mutex's error
     (`EPERM`; Windows: `ERROR_NOT_OWNER`), so `errors.Is` finds either
@@ -387,11 +388,11 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
     transactions only, and that thread's next write transaction takes the
     mutex it still holds as C does (on Linux and FreeBSD it waits for
     ever).
-  * The threads are told apart by their ids, which are not read on
-    OpenBSD, illumos and Solaris: there a second write transaction on one
-    thread waits for ever, as in C, and on illumos and Solaris, whose
-    mutex belongs to a thread, `Commit` on another thread commits and
-    then returns the error wrapping `ErrTxnWrongThread`, as before.
+  * The threads are told apart by what the lock file's C library calls
+    them (`pthread_self`; Windows: `GetCurrentThreadId`), without a lock
+    file (`NoLock`) by the kernel's thread ids, which are not read on
+    OpenBSD, illumos and Solaris: there a second write transaction of a
+    `NoLock` environment on one thread waits for ever, as in C.
   Semaphores (macOS, iOS, the other BSDs) belong to no thread: another
   thread may end a write transaction there, and on Android, whose mutex is
   not robust and which any thread unlocks, and with `NoLock`, as in C.

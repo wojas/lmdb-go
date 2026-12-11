@@ -485,8 +485,8 @@ func (env *Env) SetMaxDBs(size int) error {
 // has a write transaction of env open fails with EDEADLK: it would wait
 // for itself (C LMDB and lmdb-go v1 wait for ever; an Update inside an
 // Update is the common case).  Use Txn.Sub for a nested transaction.
-// The check needs the thread's id, which is not read on OpenBSD, illumos
-// and Solaris: there such a transaction waits for ever.  A parent of
+// Without a lock file (NoLock) on OpenBSD, illumos and Solaris the thread
+// is not told apart: there such a transaction waits for ever.  A parent of
 // another environment is EINVAL.
 //
 // See mdb_txn_begin.

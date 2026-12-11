@@ -365,6 +365,15 @@ func (r *Region) UnlockWriter() error {
 // (internal/engine/thread.go), as rlmdb's C API does (rlmdb eec91392).
 func (r *Region) WriterBelongsToThread() bool { return writerBelongsToThread(r.layout) }
 
+// ThreadToken identifies the calling OS thread as the lock's C library
+// sees it: pthread_self (Windows: GetCurrentThreadId), what
+// mdb_txn_renew0 stores in mr_tid. The engine names the thread of a write
+// transaction with it (internal/engine/thread.go). Where the locks go
+// through cgo it costs one cgo call, about 20 ns on Linux arm64, where
+// gettid(2) (sys.ThreadID, which the engine takes without a lock file)
+// costs about 140 ns in a VM.
+func (r *Region) ThreadToken() uint64 { return threadID() }
+
 // TxnID is mti_txnid: the last committed transaction.
 func (r *Region) TxnID() uint64 { return r.m.loadUint64(r.layout.TxnID) }
 

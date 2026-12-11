@@ -75,7 +75,7 @@ func openLock(path string, mode os.FileMode, maxReaders uint32, readOnly bool, f
 // transaction committed on another OS thread than the one that began it,
 // a program error (see Env.BeginTxn and runtime.LockOSThread), where the
 // lock file's writer mutex belongs to the thread that took it: Linux,
-// FreeBSD and Windows.  Nothing is committed: the transaction ends as
+// FreeBSD, illumos, Solaris and Windows.  Nothing is committed: the transaction ends as
 // after a failed commit, its changes discarded (rlmdb's C API returns EPERM
 // there; C LMDB and lmdb-go v1 commit).  The writer mutex stays held by the
 // thread that began the transaction until that thread exits; then the next
@@ -84,9 +84,7 @@ func openLock(path string, mode os.FileMode, maxReaders uint32, readOnly bool, f
 // returned wraps ErrTxnWrongThread and the mutex's error, syscall.EPERM
 // (Windows: ERROR_NOT_OWNER), so errors.Is(err, ErrTxnWrongThread),
 // errors.Is(err, syscall.EPERM) and IsErrnoSys(err, syscall.EPERM) all hold.
-// It is not an *OpError.  On illumos and Solaris, whose mutex belongs to a
-// thread too but where the thread is not checked, the transaction is
-// committed and Commit returns this error after it.  There is no error on
+// It is not an *OpError.  There is no error on
 // macOS, iOS and the other BSDs, whose locks are semaphores, nor on
 // Android, whose mutex is not robust and any thread unlocks.
 var ErrTxnWrongThread = errors.New("lmdb: write transaction committed on another OS thread than the one that began it")

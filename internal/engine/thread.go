@@ -22,10 +22,13 @@
 // beginWrite pins the goroutine to its thread (runtime.LockOSThread) for
 // the transaction, also under NoLock, whose in-memory writer lock
 // belongs to no thread: while the transaction is open its thread runs no
-// other goroutine, so the thread's id (sys.ThreadID) names the goroutine.
-// The pin is released when the transaction ends (unpinWriter). Where
-// sys.ThreadID has nothing to read (OpenBSD, illumos, Solaris) the checks
-// are off.
+// other goroutine, so a name of the thread names the goroutine. With a
+// lock file the name is the lock's C library's (lockfile.Region's
+// ThreadToken: pthread_self through cgo, about 20 ns), without one the
+// kernel's (sys.ThreadID: gettid and the like, about 140 ns on Linux in a
+// VM, 100 ns on macOS); currentThread picks. The pin is released when the
+// transaction ends (unpinWriter). Without a lock file on OpenBSD, illumos
+// and Solaris there is no name to read, and the checks are off.
 
 package engine
 
@@ -49,7 +52,7 @@ var ErrOtherThread = errors.New("write transaction ended on another OS thread th
 // if the thread has a write transaction of this handle open.
 func (e *Env) pinWriter() (uint64, error) {
 	runtime.LockOSThread()
-	tid, ok := sys.ThreadID()
+	tid, ok := e.currentThread()
 	if !ok {
 		return 0, nil
 	}
@@ -67,8 +70,18 @@ func (t *Txn) onOtherThread() bool {
 	if !t.env.writerThreadOwned || t.w.thread == 0 {
 		return false
 	}
-	tid, ok := sys.ThreadID()
+	tid, ok := t.env.currentThread()
 	return ok && tid != t.w.thread
+}
+
+// currentThread names the calling OS thread (0, false if it cannot): see
+// the top of this file.
+func (e *Env) currentThread() (uint64, bool) {
+	if e.threadTokens != nil {
+		tid := e.threadTokens.ThreadToken()
+		return tid, tid != 0
+	}
+	return sys.ThreadID()
 }
 
 // unpinWriter is the end of pinWriter's pin, for a top-level write

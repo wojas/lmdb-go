@@ -37,16 +37,15 @@ func TestErrTxnWrongThread_wraps(t *testing.T) {
 }
 
 // On the systems whose writer lock belongs to a thread (the robust mutexes
-// of Linux and FreeBSD, Windows mutexes), Commit on another thread returns
-// the error and commits nothing (rlmdb 485e1314); the mutex is recovered
-// once the beginning thread ends. (illumos and Solaris: not checked, see
-// ErrTxnWrongThread.)
+// of Linux, FreeBSD, illumos and Solaris, Windows mutexes), Commit on
+// another thread returns the error and commits nothing (rlmdb 485e1314);
+// the mutex is recovered once the beginning thread ends.
 func TestTxn_Commit_wrongThread(t *testing.T) {
 	requireLockFile(t)
 	switch runtime.GOOS {
-	case "linux", "freebsd", "windows":
+	case "linux", "freebsd", "illumos", "solaris", "windows":
 	default:
-		t.Skip("the writer lock is a semaphore, which belongs to no thread, or the thread is not checked")
+		t.Skip("the writer lock is a semaphore, which belongs to no thread")
 	}
 	if os.Getenv("LMDB_TEST_NO_ROBUST_MUTEX") != "" {
 		t.Skip("no robust mutexes here (LMDB_TEST_NO_ROBUST_MUTEX: QEMU user emulation)")
@@ -128,9 +127,9 @@ func TestTxn_Commit_wrongThread(t *testing.T) {
 func TestTxn_Prepare_wrongThread(t *testing.T) {
 	requireLockFile(t)
 	switch runtime.GOOS {
-	case "linux", "freebsd", "windows":
+	case "linux", "freebsd", "illumos", "solaris", "windows":
 	default:
-		t.Skip("the writer lock is a semaphore, which belongs to no thread, or the thread is not checked")
+		t.Skip("the writer lock is a semaphore, which belongs to no thread")
 	}
 	env := setup(t)
 	defer clean(env, t)

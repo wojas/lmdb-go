@@ -218,7 +218,8 @@ func (txn *Txn) runOp(fn TxnOp) error {
 // finalizer on txn.  A Txn cannot be used again after Commit is called.
 //
 // A write transaction committed on another OS thread than the one that
-// began it is not committed on Linux, FreeBSD and Windows: it ends, and
+// began it is not committed on Linux, FreeBSD, illumos, Solaris and
+// Windows: it ends, and
 // Commit returns an error wrapping ErrTxnWrongThread (and syscall.EPERM, on
 // Windows ERROR_NOT_OWNER); the writer mutex stays with the thread that
 // began the transaction until that thread exits.

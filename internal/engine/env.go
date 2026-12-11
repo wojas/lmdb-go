@@ -169,6 +169,9 @@ type Env struct {
 	// that took it (WriterBelongsToThread), so only that thread can end a
 	// top-level write transaction (thread.go).
 	writerThreadOwned bool
+	// threadTokens names OS threads for the thread rule: the lock file's
+	// (pthread_self through its cgo calls), or nil for sys.ThreadID.
+	threadTokens interface{ ThreadToken() uint64 }
 
 	// features are the opt-in features on in this handle (feature.go),
 	// as Open resolved them.
@@ -367,6 +370,9 @@ func Open(path string, opts Options) (env *Env, err error) {
 	e.lockFile = e.lock != nil
 	if o, ok := e.lock.(interface{ WriterBelongsToThread() bool }); ok {
 		e.writerThreadOwned = o.WriterBelongsToThread()
+	}
+	if o, ok := e.lock.(interface{ ThreadToken() uint64 }); ok {
+		e.threadTokens = o
 	}
 	if !e.lockFile {
 		e.mem = shared
