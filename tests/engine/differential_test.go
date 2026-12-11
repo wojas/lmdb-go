@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,6 +44,9 @@ type oracle struct {
 	// but opens); both open it as it is, without a page size request
 	// (rlmdb's Oracle::data_file).
 	dataFile []byte
+	// envFlags are environment flags both sides open with besides
+	// MDB_NOSYNC (MDB_WRITEMAP; rlmdb's Oracle::env_flags).
+	envFlags uint32
 }
 
 // oracle09 is C 0.9.37. It skips t where C's pages are not this process's
@@ -347,8 +351,12 @@ type cRun struct {
 }
 
 func startC(t testing.TB, o *oracle, dir string, dbflags uint32, ncur int, mapSize int) *cRun {
-	cmd := exec.Command(o.writeops, dir, "t", strconv.Itoa(int(dbflags)), strconv.Itoa(ncur),
-		strconv.Itoa(mapSize), strconv.Itoa(o.pageSize))
+	args := []string{dir, "t", strconv.Itoa(int(dbflags)), strconv.Itoa(ncur),
+		strconv.Itoa(mapSize), strconv.Itoa(o.pageSize)}
+	if o.envFlags != 0 {
+		args = append(args, strconv.FormatUint(uint64(o.envFlags), 10))
+	}
+	cmd := exec.Command(o.writeops, args...)
 	c := &cRun{cmd: cmd}
 	cmd.Stderr = &c.stderr
 	var err error
@@ -859,7 +867,7 @@ func runRound(t testing.TB, o *oracle, p *profile, ncur int, g *gen, nops int, l
 	}
 	env, err := eng.Open(gdir, eng.Options{
 		Format: o.f, PageSize: o.pageSize, MapSize: int64(mapSize), MaxDBs: 8,
-		Flags: format.NoSync, OpenLock: eng.OpenMemLock,
+		Flags: format.NoSync | o.envFlags, OpenLock: eng.OpenMemLock,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -950,7 +958,33 @@ func runRound(t testing.TB, o *oracle, p *profile, ncur int, g *gen, nops int, l
 	if strings.Join(goDump(t, cdir, []byte("t"), true), "\n") != strings.Join(goDump(t, gdir, []byte("t"), true), "\n") {
 		t.Fatalf("%s: Go reads C's environment differently", tag)
 	}
+	if o.envFlags&format.WriteMap != 0 {
+		checkWriteMapLengths(t, o, cdir, gdir, mapSize, tag)
+	}
 	return true
+}
+
+// checkWriteMapLengths: with MDB_WRITEMAP both sides set the data file to
+// the map size (C's ftruncate; never shortened by Go), but for 1.0 files on
+// Windows, which grow with the pages written in C 1.0 and in Go: there the
+// two only have the same length (rlmdb C09::after_round and
+// diff10_write_map).
+func checkWriteMapLengths(t testing.TB, o *oracle, cdir, gdir string, mapSize int, tag string) {
+	t.Helper()
+	size := func(dir string) int64 {
+		fi, err := os.Stat(filepath.Join(dir, "data.mdb"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Size()
+	}
+	c, g := size(cdir), size(gdir)
+	if c != g {
+		t.Fatalf("%s: data file lengths: C %d, Go %d", tag, c, g)
+	}
+	if !(runtime.GOOS == "windows" && o.f == format.V10) && c < int64(mapSize) {
+		t.Fatalf("%s: data file of %d bytes, shorter than the map (%d)", tag, c, mapSize)
+	}
 }
 
 func (o *oracle) dumpTool() string { return o.dump }
@@ -1139,6 +1173,85 @@ func TestDifferential10(t *testing.T) {
 			rounds := max(pr.rounds/2, 2)
 			t.Run(fmt.Sprintf("%d/%s", ps, name), func(t *testing.T) {
 				runProfile(t, o, p, pr.seed+uint64(ps), rounds, pr.ops)
+			})
+		}
+	}
+}
+
+// TestDifferential09WriteMap is rlmdb's diff_write_map: MDB_WRITEMAP on
+// both sides, in lock step with C 0.9, which writes through its map, as
+// the Go writer writes through its own. Nested transactions are left out
+// (both sides refuse them). The committed files hold the same pages
+// (compareDataFiles leaves out free pages and the bytes no reader reads,
+// which hold what the map held before on both sides) and are as long as
+// the map.
+func TestDifferential09WriteMap(t *testing.T) {
+	o := oracle09(t)
+	o.envFlags = format.WriteMap
+	for _, c := range []struct {
+		name string
+		p    profile
+		seed uint64
+	}{
+		{"plain", profile{dbflags: 0, keys: 300, big: true, drops: true}, 0x31},
+		{"dupsort", profile{dbflags: format.DupSort, keys: 30, drops: true}, 0x32},
+		{"dupfixed", profile{dbflags: format.DupSort | format.DupFixed, keys: 60, dupfixedSize: 16}, 0x33},
+		{"long_keys", profile{dbflags: 0, keys: 2000, big: true, longKeys: true}, 0x34},
+	} {
+		t.Run(c.name, func(t *testing.T) { runProfile(t, o, c.p, c.seed, 4, 600) })
+	}
+}
+
+// TestDifferential09WriteMapSpill runs two profiles of
+// TestDifferential09WriteMap with a small dirty limit on the Go side: its
+// transactions spill where C's do not, which with MDB_WRITEMAP only marks
+// pages clean (they are in the map), in the order C 0.9 takes them (the
+// pages dirtied last). Spilling must not change what is written. (rlmdb's
+// diff_write_map_spill_full_size makes C spill too; it needs more memory
+// than the suites may use, see AGENTS.md.)
+func TestDifferential09WriteMapSpill(t *testing.T) {
+	o := oracle09(t)
+	o.envFlags = format.WriteMap
+	o.dirtyLimit = 64
+	for _, c := range []struct {
+		name string
+		p    profile
+		seed uint64
+	}{
+		{"plain", profile{dbflags: 0, keys: 2000, big: true, drops: true}, 0x35},
+		{"dupsort", profile{dbflags: format.DupSort, keys: 200, drops: true}, 0x36},
+	} {
+		t.Run(c.name, func(t *testing.T) { runProfile(t, o, c.p, c.seed, 4, 2000) })
+	}
+}
+
+// TestDifferential10WriteMap is rlmdb's diff10_write_map: MDB_WRITEMAP on
+// both sides, in lock step with C 1.0, at every page size of
+// TestDifferential10. C 1.0 keeps no dirty list with the flag and never
+// spills, so a low dirty limit on the Go side (dupsort) must change
+// nothing. C 1.0 is the -DNDEBUG build: the upstream build fails an
+// assertion at the first commit with loose pages before any page came
+// from the free DB (rlmdb KNOWN_C_BUGS.md row 84).
+func TestDifferential10WriteMap(t *testing.T) {
+	tool(t, "writeops10_ndebug")
+	for _, ps := range []int{1024, 4096, 16384, 65536} {
+		for _, c := range []struct {
+			name       string
+			p          profile
+			seed       uint64
+			dirtyLimit int
+		}{
+			{"plain", profile{dbflags: 0, keys: 300, big: true, drops: true}, 0x2a1, 0},
+			{"dupsort", profile{dbflags: format.DupSort, keys: 40, drops: true}, 0x2a2, 16},
+			{"dupfixed", profile{dbflags: format.DupSort | format.DupFixed, keys: 60, dupfixedSize: 16}, 0x2a3, 0},
+		} {
+			o := oracle10NDebug(t, ps)
+			o.envFlags = format.WriteMap
+			o.dirtyLimit = c.dirtyLimit
+			p := c.p
+			p.appenddupNodemax = nodemax10(ps)
+			t.Run(fmt.Sprintf("%d/%s", ps, c.name), func(t *testing.T) {
+				runProfile(t, o, p, c.seed+uint64(ps), 3, 800)
 			})
 		}
 	}
