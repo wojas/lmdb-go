@@ -754,8 +754,8 @@ say so.
 | `efe64c0` | docs: two-phase commit is implemented | not applicable (rlmdb's docs; `lmdb/DEVIATIONS.md` has the port's) |
 | `9ff9be3`, `0a1afd3` | rlmdb's C test programs and `install-libs.sh` | not applicable (no C API here) |
 | `a3e2d28` | nested transactions refused under `MDB_WRITEMAP`, as C | ported (`beginNested`; `TestNestedTransactionsAreRefusedWithWriteMap`, `lmdb` `TestWriteMapNested`) |
-| `d3f42e9` | `MDB_WRITEMAP` through the C API against C 0.9 and C 1.0 | ported as `TestWriteMapLeavesTheSameFiles` and `tests/engine` `TestCgoWriteMapLimits` (against C 0.9 through `tests/cgolmdb`) |
-| `4b26033` | `MDB_WRITEMAP` for a write open refused on OpenBSD (`ENOTSUP`) | ported (`sys.CheckWriteMap`; `TestWriteMapIsRefusedOnOpenBSD`) |
+| `d3f42e9` | `MDB_WRITEMAP` through the C API against C 0.9 and C 1.0 | ported as `TestWriteMapLeavesTheSameFiles` and `tests/engine` `TestCgoWriteMapLimits` (against C 0.9 through `tests/cgolmdb`); superseded by "Sync with rlmdb `bd52132..a790e921`: MDB_WRITEMAP" |
+| `4b26033` | `MDB_WRITEMAP` for a write open refused on OpenBSD (`ENOTSUP`) | ported (`sys.CheckWriteMap`; `TestWriteMapIsRefusedOnOpenBSD`); removed by "Sync with rlmdb `bd52132..a790e921`: MDB_WRITEMAP" |
 | `a4b351c` | docs: `MDB_WRITEMAP` with C's limits | ported (`lmdb/DEVIATIONS.md`, the flag's docs) |
 | `719bdf0`, `99a561d`, `e18b157`, `6a80e93`, `ec9e0af`, `06a8f59`, `375e540`, `3ac5df8`, `3a334eb`, `1287231`, `ab25f66`, `b343326`, `87076f7` | rlmdb's scripts, CI, Cargo profile and test scopes | not applicable |
 | `836e3e9` | rows 65 and 66: C 1.0's incremental load | incremental branch |
@@ -959,6 +959,71 @@ run there.
 | `a9c055d` (merged in `5f60625`) | illumos and Solaris as C builds them: robust process-shared mutexes in the lock file (24 bytes), `pthread_t` an `unsigned int` (`mr_tid` 4 bytes at 12; `READER_TID`, `READER_TID_SIZE` follow `pthread_t`), Solaris's `pwritev`, no `O_DIRECT` for copies on Solaris; the tools, the C library's link line, OmniOS tests and CI | ported: the `solaris` build constraint covers illumos, so `shared_cgo.go` and `shared_nocgo.go` take `solaris` (cgo for the mutexes, `NoLock` only without it, as on Linux), `layout_solaris.go` (`hostPlatform` with a 4-byte `pthread_t`, `ReaderTID` 12, `ReaderTIDSize` 4; `layout_unix.go` is `unix && !solaris`), `internal/sys/sync_solaris.go` (`fdatasync`, `O_DSYNC`, `madvise`); the layouts, computed from C's declarations (`illumos` in `TestLayoutsPerPlatform`, `TestLockDesc`: version 1 reader mutex at 8, txnid at 32, version 2 reader mutex at 24 and `mti_format` `0x2ad72002`, readers at 128 in both; `TestLayoutsMatchCompiledC` takes `illumos-amd64` and `solaris-amd64` probe objects, which no script here builds yet); the robust-mutex tests count illumos and Solaris (`tests/lockfile`, `lmdb` `TestTxn_Commit_wrongThread`); `pwritev` and `O_DIRECT`: nothing to do (the commit gathers a run into one `pwrite` outside Linux, and copies are never opened with `O_DIRECT` here, "Design decisions"). Compile-checked only, without cgo (no illumos or Solaris C toolchain here; PLAN.md "Android, illumos, Solaris, iOS"); the tools, link line, OmniOS VM and CI: not applicable |
 | `8530349` (merged in `8d89e84`) | every Apple system built as macOS (`target_vendor = "apple"`: named semaphores, `F_FULLFSYNC`, `F_NOCACHE`); the SysV code of the macOS tests on macOS only (tvOS and watchOS have no `fork`) | Go has `darwin` and `ios` only, and `GOOS=ios` builds the darwin files, so iOS had macOS's locks and syncs already; one check named `darwin`: the `F_FULLFSYNC` after the meta page's `O_DSYNC` write (C's `__APPLE__` in `mdb_env_write_meta`) tested `runtime.GOOS == "darwin"`, false on iOS, now `sys.DSyncNeedsFdatasync` (`darwin` or `ios`). The SysV code stays in iOS builds (the SDK has `semget`; no iOS lock file uses it). Compile-checked: `ios/arm64` and `ios/amd64` vet, build and `go test -c` of both modules with cgo against Xcode's SDKs; without cgo the libraries compile (PLAN.md "Android, illumos, Solaris, iOS") |
 | `9f2140d` | rlmdb-capi's README rewritten as a user guide, its details moved to `rlmdb-capi/DETAILS.md`; `os/unix.rs`: one comment's pointer to that file | the comment of rlmdb's `DataMap` has no counterpart here (`sys.DataMap` cites no rlmdb-capi document); this port's pointers to sections that moved follow (`AGENTS.md` sources of truth, `lmdb/DEVIATIONS.md`) |
+
+## Sync with rlmdb `bd52132..a790e921`: MDB_WRITEMAP
+
+Branch `t3/writemap-support`: the `MDB_WRITEMAP` part of that range
+(rlmdb's other commits there are ported on other branches). "Ported"
+means as in the sections above. The rows `d3f42e9` and `4b26033` of the
+previous sync are superseded: the files are no longer those written
+without the flag (`TestWriteMapLeavesTheSameFiles` became
+`TestWriteMapWorkload` and the lock-step differentials below), and
+OpenBSD no longer refuses the flag (`sys.CheckWriteMap` and its test are
+gone).
+
+| rlmdb | what | here |
+|---|---|---|
+| `6ef6656` | `MDB_WRITEMAP` implemented: a write transaction's dirty pages are pages of a writable map, the meta page is written through it (its fields, a fence, then `mm_txnid`), both synced with `msync` (`MDB_MAPASYNC`: `MS_ASYNC`); the data file extended to the map size, never shortened (row 57); a 0.9 environment spills the pages that became dirty last, a 1.0 one never spills; a failed meta page sync puts the old page back and is fatal (row 41); the dirty list refuses overlapping pages and a copy onto its source; OpenBSD's `ENOTSUP` removed, the incremental load syncs the map first there | ported: `sys.DataMap` mapped writable on request (`MapData`'s `writable`: `PROT_WRITE`; on Windows `SECTION_MAP_WRITE` and `PAGE_READWRITE` views, also for the pages `CommitPages` commits in a 1.0 file's reserved view), `WritablePage`, `WriteMeta`, `Overlap`, `Sync` (`msync`, widened to OS pages, `EINTR` retried; Windows `FlushViewOfFile`); `sys.MapNeedsFileLength` with the flag on Unix; the dirty list's map mode (`useMap`, `add`, `initInPlace`, `overlaps`, `pgnosByAge`); `freelist.go`, `spill.go` (age order for 0.9, none for 1.0: `dirtyRoom` unbounded), `commit.go` (`writeMetaMapped`, `storeMetaMapped`, `syncMetaMapped`, the duplicate meta of a two-phase commit, no page writes), `Env.Sync` and `syncPages` (`msync` up to the newest snapshot's last page, as C 1.0 and rlmdb), `IncrLoadFrom` (`sys.MapNeedsInvalidate`); `sys.CheckWriteMap` removed. Tests: `internal/engine/writemap_test.go` (rlmdb `tests/write_map.rs`: `TestWriteMapWorkload` with puts, reserves, deletes and spills in both formats and page sizes, `TestWriteMapFileIsExtendedNeverShortened`, `TestWriteMapReadersKeepTheirSnapshots`, `TestWriteMapFailedMetaSyncIsFatal`, `TestNestedTransactionsAreRefusedWithWriteMap`, `TestWriteMapFlagAsC`), `internal/sys` `TestWritableMapPages` (rlmdb's `map_pages`), `lmdb` `TestAllocsWriteMap` (allocation guards: the same counts as without the flag) |
+| `6ef6656` | the same pages as C with the flag, in lock step (`write_differential.rs` `diff_write_map`, `diff10_write_map`), and C and Rust processes writing one environment with it (interop `write_map_writers`) | ported: `tests/engine` `TestDifferential09WriteMap`, `TestDifferential09WriteMapSpill` (a dirty limit of 64: the spills in C 0.9's age order) and `TestDifferential10WriteMap` (1, 4, 16 and 64 KiB pages; `writeops10_ndebug`, row 84) through `writeops`' new environment-flags argument, every round's data files compared and their lengths checked (`checkWriteMapLengths`); `TestCgoWriteMapLimits` also compares the file length with v1 on C 0.9; `tests/lockfile` `TestWriteMapWritersWithC` (C 0.9's `cpeer`, C 1.0's `cpeer10_ndebug` and the Go peer write one environment with the flag in turns, then C checks the free list); the Go peer takes `--writemap` (`tests/gopeer`, `--impl port` and `cgo`), which rlmdb's `write_map_writers` passes to an external peer: its 12 pairs pass with `--impl port` (the 5 of 0.9 with `--impl cgo`, the 1.0 ones skipped). The oracle scripts (`scripts/build-c-oracles.sh`, `scripts/build-c-writeops.sh`, `tests/cmd/build-c-oracles`) build `cpeer10_ndebug` |
+| `ad598ee` | docs: an `MDB_WRITEMAP` page | the port has no docs site: `lmdb/DEVIATIONS.md` ("`WriteMap`") and the README |
+| `5b97497` | `MDB_WRITEMAP` comments rewritten in plain language | the facts taken (the C citations, the ledger rows); this port's comments are its own |
+| `d535970`, `efa29b3` | `write_map_writers` and `diff10_write_map`: no map-size file on Windows for 1.0 (its reserved view grows with the pages written) | ported: `checkWriteMapLengths` and `TestWriteMapWritersWithC` expect a file at least as long as the map except for 1.0 on Windows |
+| `2e837cb`, `5d13c04` | rlmdb-bench `--writemap`, `--baseline-writemap` | ported: `tests/bench` `lmdb-bench -writemap`, `-ab-writemap`, the Go benchmarks' `-lmdb.writemap`, through rlmdb's variable `LMDB_BENCH_WRITEMAP` |
+
+The decisions, row by row (rlmdb `KNOWN_C_BUGS.md`, `COMPATIBILITY.md`,
+`rlmdb-capi/DETAILS.md`), each also in `lmdb/DEVIATIONS.md`:
+
+* Row 57: with the flag the data file is extended to the map size under
+  the writer mutex (`extendForMap`) and never shortened, where C's
+  `ftruncate` in `mdb_env_open` and `mdb_env_set_mapsize` also shortens
+  it. On Windows a 1.0 file is not extended (its reserved view commits
+  pages as they are written, as without the flag).
+* Row 41: a failed sync of the meta page (`msync`, plus `F_FULLFSYNC` on
+  macOS) writes the previous meta page back into the map and makes the
+  environment fatal, as without the flag.
+* Row 84: C 1.0's upstream build (assertions on) aborts with the flag
+  at the first commit of a transaction that has loose pages and has not
+  read the free DB yet. The port commits it, as C's release builds do; the lock-step
+  differential and the cross-process test use C 1.0 built with `NDEBUG`
+  (`writeops10_ndebug`, `cpeer10_ndebug`), as rlmdb does.
+* Row 85: C 1.0 stores a page size below the OS's as its OS page size and
+  aligns the meta page's `msync` to it, so every synced commit fails. The
+  port's `msync` starts on an OS page (`sys.DataMap.Sync`), so such
+  environments commit (`TestWriteMapWorkload` with 1 KiB pages, synced).
+* Row 86: on Windows C 0.9's synchronous commit flushes the view
+  (`FlushViewOfFile`) but not the file. The port also calls
+  `FlushFileBuffers` after the meta page, as C 1.0 does (C 0.9's
+  `mdb_env_sync` already does it after the map, and so does `Env.Sync`).
+* `MDB_MAPASYNC` (COMPATIBILITY.md, DETAILS.md): honoured, `MS_ASYNC`
+  for commits and `Env.Sync(false)` with the flag; no effect without it.
+* DETAILS.md, damage: a write transaction never has two views of one
+  page. Should a damaged free list hand it a page or overflow run that
+  overlaps one it has, or a copy target that is its source, it fails with
+  `MDB_CORRUPTED` (`dirtyList.overlaps`, `sys.Overlap`), where C would
+  write both through the same memory.
+* New pages taken from the map are zero-filled (and a copied page's gap,
+  as without the flag), where C leaves what the map held: bytes nothing
+  reads; the differentials compare files as before.
+* `Env.Sync` with the flag syncs the map up to the newest snapshot's last
+  page (C 1.0 and rlmdb), not the whole map (C 0.9).
+
+Go-specific: the meta page's `mm_txnid` is stored with
+`atomic.StoreUint64` on the map (`sys.DataMap.WriteMeta`, an 8-byte
+aligned word), a release store after the plain copy of the other fields:
+the fence plus store that C (`mdb_env_write_meta`) and rlmdb
+(`store_meta_mapped`) use. The pages `WritablePage` hands out are slices
+whose capacity ends at the page, so an `append` cannot run into the next
+one.
 
 ## Open items
 
