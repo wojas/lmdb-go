@@ -249,7 +249,8 @@ func TestPrepareInUpdate(t *testing.T) {
 }
 
 // TestPrepareEmpty: a transaction with nothing to write ends at Prepare;
-// Commit returns nil and the writer lock is free.
+// ID is 0, Commit returns nil, the writer lock is free and Rollback(0)
+// is refused.
 func TestPrepareEmpty(t *testing.T) {
 	for _, c := range twoPhaseCases(t) {
 		t.Run(c.name, func(t *testing.T) {
@@ -273,6 +274,14 @@ func TestPrepareEmpty(t *testing.T) {
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("writer lock still held after an empty Prepare")
+			}
+			// The ID it began with now belongs to that commit; the 0 that
+			// ID reports cannot roll anything back.
+			if err := env.Rollback(txn.ID()); !IsErrno(err, CantRollback) {
+				t.Errorf("Rollback(ID) after an empty Prepare: %v, want CantRollback", err)
+			}
+			if v, _ := get2(t, env, "k"); v != "other" {
+				t.Errorf("after the refused rollback: %q, want other", v)
 			}
 			if err := txn.Commit(); err != nil {
 				t.Errorf("Commit after an empty Prepare: %v", err)

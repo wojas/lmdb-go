@@ -51,7 +51,11 @@ import (
 //
 // A transaction with nothing to write ends at Prepare as an empty commit:
 // nothing is written, the writer lock is released, ID returns 0 and Commit
-// returns nil.  A Prepare that fails (ENOSPC, EIO) aborts the transaction.
+// returns nil.  No write transaction commits under ID 0, so 0 after a
+// successful Prepare says that nothing will be committed: the ID the
+// transaction began with goes to the next writer, and Rollback(0) always
+// returns CantRollback, so a coordinator that passes it on cannot undo
+// another commit.  (rlmdb reports the ID the transaction began with.)  A Prepare that fails (ENOSPC, EIO) aborts the transaction.
 // An active nested transaction is committed first, as Commit does.  A
 // nested transaction cannot be prepared (EINVAL, nothing changes; its
 // changes are written with its top-level transaction), nor can a read

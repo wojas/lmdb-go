@@ -75,7 +75,10 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   `KNOWN_C_BUGS.md` rows 61 to 64, `rlmdb-capi/DETAILS.md`):
   * a transaction with nothing to write ends at `Prepare` as an empty
     commit; `Commit` then returns nil (C's frees memory twice, row 61),
-    `ID` 0;
+    and `ID` returns 0, which no write transaction commits under, so it
+    says that nothing will be committed (C 1.0's `mdb_txn_id` and rlmdb
+    report the ID the transaction began with, which the next writer
+    commits under; `Rollback(0)` is always refused);
   * a nested or read transaction cannot be prepared: `EINVAL`, and
     nothing changes (C commits it into its parent, or ends it);
   * `Rollback` returns `CantRollback`, writing nothing, while a read
