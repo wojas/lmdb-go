@@ -585,6 +585,14 @@ counts of the API's hot paths are pinned by `lmdb/alloc_test.go`.
     resets it. The bound is kept (it covers the case without sharing
     anything); rlmdb's test passes with it
     (`TestIncrLoadBackToAnOlderSnapshotKeepsItsReadersPages`).
+* rlmdb's ledger rows 78 to 83, here (the sync to `a790e921`, "engine
+  fixes, locks, tests" below): row 78 (`Txn.checkRun`: an overflow run
+  read from the file ends within the file; on Windows the check adds
+  nothing, as in rlmdb), row 79 (`Txn.mappedPageToWrite`), row 80
+  (`lockfile.mayInitialise`), rows 81 and 82 (FreeBSD's libthr mutexes:
+  C's behaviour, kept, the tests skip as rlmdb's), row 83 (the C
+  oracles' patch on Windows; the port's compacting copy has no writer
+  thread). Rows 84 to 86 are `MDB_WRITEMAP`'s.
 * Every KNOWN_C_BUGS.md decision of rlmdb is kept as rlmdb implements it
   (the differential test exercises the cursor-state ones with rlmdb's
   repairs of C's side).
