@@ -308,8 +308,14 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   long-running read transaction opens.
 * **Cursors of a renewed transaction.** After `Txn.Reset` and `Txn.Renew`,
   a cursor that was not renewed with `Cursor.Renew` starts over
-  unpositioned in the new snapshot (rlmdb's C API). In C it keeps pointers
-  into the old snapshot's pages.
+  unpositioned in the new snapshot (rlmdb's C API until rlmdb `9f032fc1`).
+  In C it keeps pointers into the old snapshot's pages. rlmdb's C API now
+  returns `EINVAL` for such a cursor, and also before `Txn.Renew` (where
+  C, v1 and this package return `BadTxn`), to end a data race between
+  renewing such a cursor onto another transaction and the old
+  transaction's next uses on another thread; here `Cursor.Renew` of a
+  cursor that the reset detached does not touch the old transaction, so
+  the race does not arise and v1's results are kept.
 * **`Txn.ID`** is 0 while a read transaction is reset and after it ended
   (the engine's `mdb_txn_id`, as rlmdb). C keeps the old snapshot's id in
   a reset transaction, and v1 returned that (or its cached copy).
