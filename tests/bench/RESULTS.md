@@ -9,13 +9,110 @@ the medians: below 1 means the port is faster.** Times are ns per
 operation (median of all samples; `lmdb-bench` prints the minimum in
 parentheses), allocations are Go heap allocations per operation.
 
-The current numbers come first: an experiment that was not kept (page
+The current numbers come first: the sync with rlmdb `a790e921`
+(`MDB_WRITEMAP`, 2026-12-12), an experiment that was not kept (page
 references in the write cursors, 2026-11-03), the first measurements on
 Linux x86-64 hardware and what changed for them (2026-11-03), then the new reference
 on macOS, Linux arm64 and OpenBSD (2026-11-02, preceded by why read
 transactions on Linux got slower with Go 1.27), then the final validation
 (2026-11-01) and what stage 3 (benchmarks and performance, `PLAN.md`) and
 stage 4 measured and changed, all against C 0.9.35.
+
+## The sync with rlmdb `a790e921`: no regression; `MDB_WRITEMAP` (2026-12-12)
+
+The sync with rlmdb `a790e921` (`5a96601`: `MDB_WRITEMAP` through a
+writable map, engine robustness fixes, the lock-file check, write-cursor
+stepping, thread and parent checks for write transactions) measured on
+Linux x86-64 hardware against the port before it (`2c93d11`) and against
+lmdb-go v1 (`tests/cgolmdb`).
+
+### How it was measured
+
+* Intel Xeon W-2150B (10 cores, 20 threads), 63 GiB RAM, Ubuntu 26.04,
+  4 KiB pages; Go 1.27.3. The environments were on a tmpfs
+  (`-dir` under `/tmp`), so `txn_sync` measures no real flushes. The
+  machine was otherwise idle (load average 1 to 1.6 during the runs,
+  the benchmark included).
+* Every run is `lmdb-bench -n 1000000 -rounds 3 -reps 3`, built at
+  `5a96601`, one after the other in one session; ratios are only taken
+  within one interleaved run:
+  * `-impl both` (port against cgo) and `-impl both -writemap` (both
+    sides with `MDB_WRITEMAP`);
+  * `-ab <lmdb-bench at 2c93d11>` with `-impl port` (the port before and
+    after the sync) and with `-impl cgo`: the cgo code is the same in both
+    builds, so that run shows the noise of the method (0.97 to 1.03 per
+    workload here).
+* Columns: cgo, port `5a96601` and port/cgo from the `-impl both` run;
+  port `2c93d11` and new/base (`5a96601` / `2c93d11`) from the `-ab` run
+  of the port; the control from the `-ab` run of cgo; the last three
+  from the `-writemap` run. Times are medians in ns/op. **Ratios below 1
+  mean the first named is faster.**
+
+### Summary
+
+* **No regression of the port against `2c93d11`.** Every new/base ratio
+  is between 0.89 and 1.05, and all but `scan_bwd` (0.89) and `put_64k`
+  (1.05, whose minimum is lower in the new build: 27 294 against 28 032
+  ns/op) lie within the control's 0.97 to 1.03. `scan_bwd` is faster
+  after the sync in this run and in the `-impl both` run (46.9 and 47.0
+  ns/op against 52.8); no profile was taken. The allocation counts are
+  identical in both builds.
+* Port against cgo, without `MDB_WRITEMAP`: as before the sync on this
+  machine, reads at parity or faster (scans 0.55 to 0.65, `mixed_readers`
+  0.64, `cursor_open_set` 0.87), writes behind (random puts 1.18, deletes
+  1.26, one-put transactions 1.42 to 1.51, sequential append 1.91,
+  DUPSORT puts 2.22).
+* With `MDB_WRITEMAP` on both sides, reads are unchanged, and writes get
+  faster on both sides, but more so in C: one-put transactions
+  (`update_put`, `txn_put`) 2.5 times C's time (port 10.1 µs, C 4.0 µs;
+  without the flag 18.5 and 13.0 µs), `txn_nosync` 3.18, deletes 1.93,
+  random puts 1.56. Measured against the port without the flag (`-ab`
+  with `-ab-writemap`, interleaved): random puts 0.70, overwrites 0.62,
+  deletes 0.69, one-put transactions 0.55, `txn_nosync` 0.47, while
+  `put_4k` and `put_64k` take 1.20 and 1.18 times as long (C's `put_4k`
+  too, in the two runs above, not interleaved: 4536 against 3817 ns/op;
+  its `put_64k` 36 163 against 35 702). The writemap path allocates
+  less: `put_64k` 0.01 against 0.23 allocations per put, one-put
+  transactions 1.00 against 1.07.
+  Why the port gains less than C has not been profiled.
+
+| workload | cgo | port `5a96601` | port/cgo | port `2c93d11` | new/base (port) | new/base (cgo, control) | cgo, writemap | port, writemap | port/cgo, writemap |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| seq_put_append | 199 | 380 | 1.91 | 387 | 1.00 | 1.01 | 197 | 408 | 2.08 |
+| rand_put | 2317 | 2740 | 1.18 | 2743 | 1.00 | 1.00 | 1227 | 1908 | 1.56 |
+| rand_get | 792 | 816 | 1.03 | 806 | 1.01 | 1.00 | 798 | 807 | 1.01 |
+| scan_fwd | 95.6 | 59.7 | 0.62 | 61.4 | 0.97 | 1.00 | 95.9 | 59.2 | 0.62 |
+| scan_bwd | 84.7 | 47.0 | 0.55 | 52.8 | 0.89 | 1.01 | 85.4 | 46.9 | 0.55 |
+| readers8_get | 119 | 118 | 0.99 | 115 | 1.01 | 0.98 | 117 | 116 | 0.99 |
+| rand_overwrite | 2927 | 3246 | 1.11 | 3240 | 0.99 | 1.01 | 1372 | 2010 | 1.46 |
+| dup_put | 718 | 1595 | 2.22 | 1622 | 0.99 | 0.99 | 569 | 1508 | 2.65 |
+| dup_get_both | 875 | 1127 | 1.29 | 1126 | 1.01 | 1.00 | 873 | 1132 | 1.30 |
+| dup_next_dup | 194 | 169 | 0.87 | 177 | 0.96 | 1.03 | 190 | 168 | 0.89 |
+| put_4k | 3817 | 4329 | 1.13 | 4397 | 1.00 | 0.99 | 4536 | 5184 | 1.14 |
+| get_4k | 439 | 465 | 1.06 | 465 | 1.01 | 1.00 | 439 | 468 | 1.06 |
+| put_64k | 35702 | 28715 | 0.80 | 28139 | 1.05 | 0.99 | 36163 | 33892 | 0.94 |
+| get_64k | 297 | 323 | 1.09 | 337 | 1.00 | 0.99 | 297 | 323 | 1.09 |
+| del_rand | 2865 | 3612 | 1.26 | 3583 | 1.02 | 1.00 | 1286 | 2486 | 1.93 |
+| txn_nosync | 5233 | 7885 | 1.51 | 7694 | 1.02 | 1.00 | 1168 | 3720 | 3.18 |
+| txn_sync | 4817 | 7080 | 1.47 | 6895 | 1.03 | 1.01 | 2159 | 4505 | 2.09 |
+| mixed_writer | 4525 | 5379 | 1.19 | 5350 | 0.99 | 0.99 | 2548 | 3291 | 1.29 |
+| mixed_readers | 28.5 | 18.2 | 0.64 | 18.3 | 0.99 | 1.02 | 29.5 | 19.1 | 0.65 |
+| ls_scan | 101 | 65.3 | 0.65 | 65.4 | 1.00 | 1.02 | 101 | 64.9 | 0.64 |
+| ls_update | 3939 | 4371 | 1.11 | 4412 | 1.00 | 0.99 | 1778 | 2609 | 1.47 |
+| get_raw | 792 | 810 | 1.02 | 814 | 1.00 | 1.00 | 792 | 809 | 1.02 |
+| get_copy | 881 | 884 | 1.00 | 884 | 1.00 | 1.00 | 879 | 893 | 1.02 |
+| get_key_local | 824 | 822 | 1.00 | 824 | 1.00 | 1.00 | 824 | 829 | 1.01 |
+| get_key_string | 913 | 929 | 1.02 | 920 | 1.01 | 1.00 | 916 | 923 | 1.01 |
+| cursor_set | 834 | 904 | 1.08 | 892 | 1.01 | 1.00 | 839 | 900 | 1.07 |
+| cursor_open_set | 1046 | 909 | 0.87 | 902 | 1.01 | 1.00 | 1051 | 903 | 0.86 |
+| view_get | 1052 | 1153 | 1.10 | 1172 | 0.96 | 1.00 | 1050 | 1122 | 1.07 |
+| view_empty | 244 | 270 | 1.11 | 264 | 0.98 | 0.97 | 242 | 273 | 1.13 |
+| view8_get | 423 | 357 | 0.84 | 355 | 1.02 | 0.98 | 410 | 361 | 0.88 |
+| txn_get | 1174 | 1226 | 1.04 | 1210 | 0.99 | 1.01 | 1165 | 1227 | 1.05 |
+| renew_get | 866 | 1040 | 1.20 | 1018 | 1.00 | 1.00 | 868 | 1039 | 1.20 |
+| cursor_renew_set | 934 | 1069 | 1.14 | 1063 | 0.99 | 1.00 | 925 | 1069 | 1.16 |
+| update_put | 12965 | 18470 | 1.42 | 18265 | 1.00 | 1.00 | 4014 | 10076 | 2.51 |
+| txn_put | 13099 | 18626 | 1.42 | 18423 | 1.00 | 1.00 | 4153 | 10265 | 2.47 |
 
 ## Not kept: page references in the write cursors (2026-11-03)
 
