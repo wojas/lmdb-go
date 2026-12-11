@@ -10,7 +10,10 @@
 package lockfile
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
+	"io"
 	"math"
 	"os"
 	"runtime"
@@ -77,8 +80,11 @@ type Region struct {
 //
 // The first opener, the one that gets the exclusive lock on byte 0 (fcntl,
 // on Windows LockFileEx),
-// writes a fresh table of layout's version, whatever the file held, and
-// keeps that lock until Downgrade. Every other opener waits for a shared
+// writes a fresh table of layout's version and keeps that lock until
+// Downgrade. It does so only over a file that may be a lock file
+// (mayInitialise); any other file is refused with format.Invalid and left
+// as it is (C sets up whatever file the path names, rlmdb
+// KNOWN_C_BUGS.md row 80). Every other opener waits for a shared
 // lock on byte 0 and validates the table: a wrong magic is format.Invalid,
 // a mti_format other than layout.LockFormat (the other version, or the
 // same version of another platform or libc) is format.VersionMismatch. An
@@ -198,6 +204,17 @@ func setup(f *os.File, mode os.FileMode, maxReaders uint32, layout *Layout) (*Re
 		return nil, err
 	}
 	size := st.Size()
+	if exclusive {
+		ok, err := mayInitialise(f, size, layout)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			// Not a lock file, so it is not changed. The caller closes
+			// it, which releases the lock, as for the other errors here.
+			return nil, format.Invalid
+		}
+	}
 	length := layout.FileSize(maxReaders)
 	if size < length && exclusive {
 		if err := f.Truncate(length); err != nil {
@@ -249,6 +266,38 @@ func setup(f *os.File, mode os.FileMode, maxReaders uint32, layout *Layout) (*Re
 		pid:        int32(os.Getpid()),
 		exclusive:  exclusive,
 	}, nil
+}
+
+// mayInitialise reports whether the exclusive opener may set up f, size
+// bytes long, as a lock file (rlmdb LockRegion::may_initialise): if it is
+// empty, starts with the lock file's magic (of either version: the opener
+// writes a fresh table anyway), or is all zeros as far as the header goes
+// (a process that died after it created or extended the file and before it
+// wrote the magic leaves that). Anything else, such as another file that
+// lock.mdb is a symlink to by mistake, must not be truncated or written. C
+// sets up whatever file it finds (rlmdb KNOWN_C_BUGS.md row 80).
+func mayInitialise(f *os.File, size int64, layout *Layout) (bool, error) {
+	n := min(size, int64(layout.Readers))
+	if n <= 0 {
+		return true, nil
+	}
+	head := make([]byte, n)
+	got, err := f.ReadAt(head, 0)
+	if err != nil && err != io.EOF {
+		return false, err
+	}
+	head = head[:got]
+	var magic [4]byte
+	binary.NativeEndian.PutUint32(magic[:], Magic)
+	if bytes.HasPrefix(head, magic[:]) {
+		return true, nil
+	}
+	for _, b := range head {
+		if b != 0 {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // Layout is the region's lock-file layout.

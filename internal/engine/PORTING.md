@@ -796,6 +796,7 @@ other branches'.
 | `67756bff`, `9ddcc2e9` | an overflow run read from the file must end within the file, unless this transaction or an ancestor wrote it (row 78); the test skipped on Windows | ported (`Txn.checkRun`, `runWrittenOrInFile`, `sys.DataMap.WithinFile`; `TestOverflowRunsPastTheFileEnd`, skipped on Windows as in rlmdb) |
 | `725d8426` | a write transaction refuses a mapped page whose header names another page (row 79) | ported (`Txn.mappedPageToWrite`, from `Txn.page` in a write transaction and `pageNotDirtyHere`; `cleanPage` unchecked as rlmdb's `clean_page`; `TestPageHeaderNamesAnotherPage`) |
 | `a817bc83` | docs: a page referenced from two places is one more damage that breaks MVCC | ported (`sys.DataMap`'s comment, the one list of these cases here) |
+| `b822082c` | the exclusive opener sets up the lock file only if it is empty, starts with the magic (either format) or is zeros as far as the header goes; anything else is `MDB_INVALID`, unchanged (row 80) | ported (`lockfile.mayInitialise` in `setup`, before the file is extended; `lmdb` `TestLockFileThatIsNotOne`, rlmdb's cases for both formats, read-write and read-only, symlinks on Unix; `lmdb/DEVIATIONS.md`) |
 
 ## Two-phase commit: rlmdb `328d805`, `49dc0d6` (ahead of the sync point)
 

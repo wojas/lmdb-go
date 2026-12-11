@@ -255,6 +255,15 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   with the last user's handles, which it closes before it releases the
   lock file: an `Open` that finds them gone starts again the same way,
   where C fails with `ERROR_FILE_NOT_FOUND`.
+* **A lock file that is not one.** The first opener of an environment
+  sets up the lock file (`lock.mdb`, or the `-lock` file with
+  `NoSubdir`) only if it is empty, starts with the lock file's magic (of
+  either format) or is all zeros as far as the header goes; any other
+  file, for example one that `lock.mdb` is a symlink to by mistake, makes
+  `Open` fail with `MDB_INVALID`, read-write and read-only, and is left as
+  it is. C and v1 truncate it to the size of the reader table and write a
+  lock header over its start (rlmdb row 80). A symlink to a lock file
+  works as before.
 * **At most 1,048,576 named databases and reader slots.**
   `SetMaxDBs` and `SetMaxReaders` beyond 1,048,576 (`1 << 20`) are
   `EINVAL`. C and v1 take any count (v1 one that fits C's `unsigned
