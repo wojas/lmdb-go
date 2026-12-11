@@ -158,12 +158,13 @@ docker run --rm -i --tmpfs /tmp:exec,size=4g -v <rlmdb>:/work \
 
 ### Results with `--impl port` (the Go implementation)
 
-Every Go test of rlmdb's interop matrix passes: `external_pairs` (175
-tests at rlmdb `bd52132`, 165 before its `two_phase_commit` and
-`prev_snapshot` scenarios: every scenario with Go and C 0.9, Go and Rust
-both ways, and Go on both sides, on LMDB 0.9 environments),
-`external_pairs10` (245, before 231: Go with C 1.0, Rust and C on Rust
-both ways, and Go on both sides, on LMDB 1.0 environments) and
+Every Go test of rlmdb's interop matrix passes: `external_pairs` (180
+tests at rlmdb `a790e921`, 175 at `bd52132`, 165 before its
+`two_phase_commit` and `prev_snapshot` scenarios: every scenario with Go
+and C 0.9, Go and Rust both ways, and Go on both sides, on LMDB 0.9
+environments), `external_pairs10` (252 at `a790e921`, 245 at `bd52132`,
+before 231: Go with C 1.0, Rust and C on Rust both ways, and Go on both
+sides, on LMDB 1.0 environments) and
 `external_peer` (5, among them `four_writers` and `four_writers10`:
 writer and reader loops of C, Rust, C on Rust and Go at once). That covers
 writers of all implementations excluding each other, readers seeing each
@@ -181,13 +182,16 @@ sides, or Go and C 0.9, it is skipped.
 | macOS (arm64), rlmdb `bd52132` | 175 / 175 | 245 / 245 | 5 / 5 |
 | Linux arm64, glibc (Debian bookworm), rlmdb `bd52132` | 175 / 175 | 245 / 245 | 5 / 5 |
 | Linux x86-64, glibc (Ubuntu, native), rlmdb `bd52132` | 175 / 175 | 245 / 245 | 5 / 5 |
+| Linux x86-64, glibc (Ubuntu, native), rlmdb `a790e921` | 180 / 180 | 252 / 252 | 5 / 5 |
 | Linux arm64, musl (Alpine) | 165 / 165 | 231 / 231 | 5 / 5 |
 | Linux x86-64, glibc (Debian bookworm, under Rosetta) | 165 / 165 | 231 / 231 | 5 / 5 |
 | Windows 10 (x86-64, MinGW-w64) | 165 / 165 | 231 / 231 | 5 / 5 |
 
 The `bd52132` rows are from 2026-12-10 (macOS) and 2026-12-11 (Linux
 arm64: the matrix in a 2 GB `rust:1-bookworm` container; Linux x86-64:
-natively on a Xeon W-2150B with Go 1.27.3 and cargo 1.99.1). The musl row is from
+natively on a Xeon W-2150B with Go 1.27.3 and cargo 1.99.1); the
+`a790e921` row (2026-12-12, the same machine and toolchain) is of this
+repository at `5a96601`, the sync with that rlmdb. The musl row is from
 2026-11-02, with rlmdb's main at `0f902b4`; the x86-64 row is from the
 final validation (2026-11-01), with
 rlmdb's main after its restructuring (with `Peer::External` on top; the
@@ -221,10 +225,12 @@ above, so the harness reports it as `SKIPPED partly`.
 | macOS (arm64), rlmdb `bd52132` | 175 / 175 | 5 / 5 |
 | Linux arm64, glibc (Debian bookworm), rlmdb `bd52132` | 175 / 175 | 5 / 5 |
 | Linux x86-64, glibc (Ubuntu, native), rlmdb `bd52132` | 175 / 175 | 5 / 5 |
+| Linux x86-64, glibc (Ubuntu, native), rlmdb `a790e921` | 180 / 180 | 5 / 5 |
 | Linux arm64, musl (Alpine) | 165 / 165 | 5 / 5 |
 | Windows 10 (x86-64, MinGW-w64) | 162 / 165 | 5 / 5 |
 
-The `bd52132` rows are from 2026-12-10 (macOS) and 2026-12-11 (Linux);
+The `bd52132` rows are from 2026-12-10 (macOS) and 2026-12-11 (Linux),
+the `a790e921` row from 2026-12-12;
 there `two_phase_commit` is prepared and rolled back by Rust in the pairs
 with Rust and skipped in the others (no peer has two-phase commit), and
 `prev_snapshot` runs only with Rust as the other peer. The other rows are
