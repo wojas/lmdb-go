@@ -439,10 +439,21 @@ func TestCursorStress(t *testing.T) {
 						r.stack = r.stack[:len(r.stack)-1]
 					}
 					txn := r.top().txn
-					if txn.w.flags&txnSpills != 0 {
+					spilled := txn.w.flags&txnSpills != 0
+					if err := txn.Commit(); err != nil {
+						// A nested commit hands its parent the dirty room it
+						// left (C: parent->mt_dirty_room = txn->mt_dirty_room),
+						// so the top-level commit's free-list save can find
+						// none either: MDB_TXN_FULL, as in C (rlmdb's model
+						// test expects it with small dirty limits too). The
+						// round then checks the last commit; the fresh
+						// transaction is committed for its DBI handle (the
+						// DB may be new in it).
+						r.opFail(err, "round %d: commit: %v", round, err)
+						must(t, r.top().txn.Commit())
+					} else if spilled {
 						r.spills++
 					}
-					must(t, txn.Commit())
 					mustAudit(t, env)
 					got := scan(t, env, r.dbi)
 					want := r.sorted()
@@ -456,8 +467,13 @@ func TestCursorStress(t *testing.T) {
 					}
 				}
 				t.Logf("%d spilling commits, %d MDB_TXN_FULL aborts", r.spills, r.fulls)
-				if sh.dirty < 100 && r.spills == 0 {
-					t.Fatalf("dirty limit %d: nothing spilled", sh.dirty)
+				// A small limit must be reached: a top-level commit spilled,
+				// or a transaction found no room (MDB_TXN_FULL). Some seeds
+				// (1.0-256-dirty16-seed295) reach it only the second way:
+				// every round's committed transaction is one begun after
+				// such an abort.
+				if sh.dirty < 100 && r.spills == 0 && r.fulls == 0 {
+					t.Fatalf("dirty limit %d: never reached", sh.dirty)
 				}
 			})
 		}
