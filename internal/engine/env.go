@@ -1029,7 +1029,8 @@ func (e *Env) DataFile() *os.File { return e.dataFile }
 func (e *Env) SetDirtyLimit(pages int) { e.dirtyLimit.Store(int64(max(pages, 16))) }
 
 // FailNextMetaSync makes the sync after the next meta page write of this
-// handle fail with errno, after the page has reached the file: what a
+// handle (by a commit or an incremental load) fail with errno, after the
+// page has reached the file: what a
 // failing disk does to the F_FULLFSYNC after the write on macOS, or to the
 // O_DSYNC write itself elsewhere. For tests (not C API; rlmdb's
 // Environment::fail_next_meta_sync).

@@ -1491,3 +1491,42 @@ func TestIncrLoadOfAnOlderHistoryKeepsReadersSafe(t *testing.T) {
 	}
 	mustAudit(t, b)
 }
+
+// TestIncrFailedSyncAfterTheMetaPagesStillPublishesThem (rlmdb 0ce7b9af): a
+// load whose meta pages reached the file but whose last sync failed
+// returns the error, and still publishes the snapshot the file now holds:
+// the handle's next transactions build on the loaded txnid, not the old
+// one.
+func TestIncrFailedSyncAfterTheMetaPagesStillPublishesThem(t *testing.T) {
+	dir := t.TempDir()
+	inc := incrMakeIncrement(t, dir, 10)
+	path := incrCopyFile(t, inc.base, dir, "target")
+	env := incrReopen(t, path, 0)
+	defer env.Close()
+	if got := lastTxnID(t, env); got != inc.baseTxnID {
+		t.Fatalf("last txnid %d, want %d", got, inc.baseTxnID)
+	}
+	env.FailNextMetaSync(syscall.EIO)
+	wantErr(t, incrLoad(env, inc.dump), syscall.EIO)
+	if !samePages(dataOf(t, path), dataOf(t, inc.src)) {
+		t.Fatal("the loaded file differs from the source")
+	}
+	if got := lastTxnID(t, env); got != inc.txnid {
+		t.Fatalf("last txnid %d, want %d", got, inc.txnid)
+	}
+	r, err := env.BeginTxn(nil, format.ReadOnly)
+	must(t, err)
+	if r.ID() != inc.txnid {
+		t.Fatalf("read transaction %d, want %d", r.ID(), inc.txnid)
+	}
+	r.Abort()
+	w := beginW(t, env)
+	if w.ID() != inc.txnid+1 {
+		t.Fatalf("write transaction %d, want %d", w.ID(), inc.txnid+1)
+	}
+	must(t, w.Put(MainDBI, []byte("after"), []byte("load"), 0))
+	must(t, w.Commit())
+	if got := lastTxnID(t, env); got != inc.txnid+1 {
+		t.Fatalf("last txnid %d, want %d", got, inc.txnid+1)
+	}
+}

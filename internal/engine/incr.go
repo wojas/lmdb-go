@@ -580,11 +580,9 @@ func (e *Env) incrLoad(m *sys.DataMap, r *bufio.Reader, loaded *incrLoaded) erro
 			// A meta page after data pages begins the next dump of the
 			// stream: the one before is complete.
 			if metas.dataSince {
-				wrote, err := metas.commit(e.dataFile, m)
-				if err != nil {
+				if err := metas.commit(e, m, loaded); err != nil {
 					return err
 				}
-				loaded.metas = loaded.metas || wrote
 			}
 			metas.hold(int(pgno), buf[:ps])
 			continue
@@ -605,9 +603,7 @@ func (e *Env) incrLoad(m *sys.DataMap, r *bufio.Reader, loaded *incrLoaded) erro
 			at += uint64(n)
 		}
 	}
-	wrote, err := metas.commit(e.dataFile, m)
-	loaded.metas = loaded.metas || wrote
-	return err
+	return metas.commit(e, m, loaded)
 }
 
 // inputError is the error of a read of the load's input: EIO if it ended
@@ -639,25 +635,36 @@ func (h *heldMetas) hold(i int, page []byte) {
 
 // commit writes the held meta pages as a commit does its meta page: after
 // a sync of the data pages written before them, then synced in turn
-// (whatever MDB_NOSYNC says). It reports whether there were any.
-func (h *heldMetas) commit(f *os.File, m *sys.DataMap) (bool, error) {
+// (whatever MDB_NOSYNC says). It sets loaded.metas when it writes the
+// first meta page, so that the snapshot the file then holds is published
+// also when a later write or the last sync fails (rlmdb 0ce7b9af). The
+// last sync honours FailNextMetaSync and AfterNextMetaWrite, as a
+// commit's does.
+func (h *heldMetas) commit(e *Env, m *sys.DataMap, loaded *incrLoaded) error {
 	h.dataSince = false
 	if !h.have[0] && !h.have[1] {
-		return false, nil
+		return nil
 	}
+	f := e.dataFile
 	if err := sys.Fdatasync(f); err != nil {
-		return false, err
+		return err
 	}
 	for i, held := range h.have {
 		if !held {
 			continue
 		}
 		h.have[i] = false
+		// From here on the file's meta pages may have changed, even if
+		// this write fails part way.
+		loaded.metas = true
 		if err := writePageBytes(f, m, h.buf[i*h.ps:(i+1)*h.ps], uint64(i*h.ps)); err != nil {
-			return false, err
+			return err
 		}
 	}
-	return true, sys.Fdatasync(f)
+	if err := sys.Fdatasync(f); err != nil {
+		return err
+	}
+	return e.injectedMetaSyncError()
 }
 
 // writePageBytes pwrites b at pos of the data file and drops the map's
