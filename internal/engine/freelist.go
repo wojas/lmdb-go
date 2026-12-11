@@ -68,6 +68,7 @@ import (
 	"syscall"
 
 	"github.com/PowerDNS/lmdb-go/internal/format"
+	"github.com/PowerDNS/lmdb-go/internal/sys"
 )
 
 // splitIDMargin is how far below the end of the txnid range the txnid of
@@ -129,6 +130,9 @@ const (
 	initZeroed = iota // zero-filled (a reused loose page keeps its contents, as in C)
 	initCopy          // a copy of a whole page (mdb_page_touch)
 	initData          // this data right after the header, zeros elsewhere (a new overflow run)
+	// initInPlace: as it is in the writable map (MDB_WRITEMAP: a spilled
+	// page dirty again, mdb_page_unspill's np = mp; dirtyPages.add only).
+	initInPlace
 )
 
 type pageInit struct {
@@ -178,7 +182,9 @@ func (t *Txn) pageAllocWith(num int, init pageInit) (uint64, pageSlot, error) {
 			return 0, noSlot, format.Corrupted
 		}
 		page := w.dirty.at(slot, pgno)
-		if at+len(init.src) > len(page) {
+		// With MDB_WRITEMAP the loose page is a page of the map: a damaged
+		// file could make it the page copied from (rlmdb page_alloc_with).
+		if at+len(init.src) > len(page) || sys.Overlap(page, init.src) {
 			return 0, noSlot, format.Corrupted
 		}
 		if init.kind == initCopy && len(init.src) == len(page) {
@@ -216,26 +222,15 @@ func (t *Txn) pageAllocWith(num int, init pageInit) (uint64, pageSlot, error) {
 		}
 		t.nextPgno = pgno + uint64(num)
 	}
-	n := t.pageSize * num
-	var buf []byte
-	switch init.kind {
-	case initZeroed:
-		buf = w.dirty.allocZeroed(n)
-	case initCopy:
-		buf = w.dirty.allocPageCopy(t.l, init.src)
-	case initData:
-		if buf = w.dirty.allocData(n, t.l.PageHdr, init.src); buf == nil {
-			w.flags |= txnError
-			return 0, noSlot, format.Corrupted
-		}
-	}
-	setPgno(buf, pgno)
-	// mdb_page_dirty
-	slot, ok := w.dirty.insert(pgno, buf)
+	// mdb_page_dirty (with MDB_WRITEMAP the page in the map, which must not
+	// be the one copied from: a damaged free list can name it, see
+	// pageTouch).
+	slot, page, ok := w.dirty.add(t.l, pgno, t.pageSize*num, init)
 	if !ok {
 		w.flags |= txnError
 		return 0, noSlot, format.Corrupted
 	}
+	setPgno(page, pgno)
 	w.dirtyRoom--
 	return pgno, slot, nil
 }

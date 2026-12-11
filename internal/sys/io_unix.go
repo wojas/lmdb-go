@@ -71,16 +71,18 @@ func FileSize(f *os.File) (int64, error) {
 	return st.Size, nil
 }
 
-// MapNeedsFileLength reports whether a writable map MapData makes with
-// reserve needs the data file to be as long as the map before it is mapped:
-// never here (C 0.9 does not extend the data file on Unix, and a map may
-// reach past the end of the file). rlmdb os::map_needs_file_length.
-func MapNeedsFileLength(reserve bool) bool { return false }
+// MapNeedsFileLength reports whether a map MapData makes with reserve for
+// an environment opened for writing needs the data file to be as long as
+// the map before it is mapped: here only a writable one (writable,
+// MDB_WRITEMAP; C's mdb_env_map sets the length with ftruncate), whose
+// pages are written through it, which past the end of the file would raise
+// SIGBUS. A read-only map may reach past the end of the file. rlmdb
+// os::map_needs_file_length.
+func MapNeedsFileLength(reserve, writable bool) bool { return writable }
 
-// ExtendFile extends f to size bytes if it is shorter, never shortening it.
-// Only Windows needs it before mapping (MapNeedsFileLength); it is the same
-// everywhere so that the caller's ordering can be tested on any system.
-// rlmdb os::extend_file.
+// ExtendFile extends f to size bytes if it is shorter, never shortening it
+// (C's ftruncate may shorten it, rlmdb KNOWN_C_BUGS.md row 57). Needed
+// before a writable map (MapNeedsFileLength). rlmdb os::extend_file.
 func ExtendFile(f *os.File, size int64) error {
 	n, err := FileSize(f)
 	if err != nil || n >= size {

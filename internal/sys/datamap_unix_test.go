@@ -26,7 +26,7 @@ func TestDataMapInvalidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	const size = 1 << 20
-	m, err := MapData(f, size, false, 0, false)
+	m, err := MapData(f, size, false, 0, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

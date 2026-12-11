@@ -1,9 +1,12 @@
 // The data file map on Windows: mdb_env_map of the C release of each data
 // format (0.9.37 mdb.c line 4110; LMDB 1.0, mdb10.c line 5076) and rlmdb's
 // os/windows.rs (map_data, DataMap::map_readonly, DataMap::map_reserved,
-// DataMap::commit_pages), whose module documentation records the measured
-// behaviour these decisions rest on. Both views are read-only
-// (PAGE_READONLY).
+// DataMap::commit_pages, DataMap::sync), whose module documentation
+// records the measured behaviour these decisions rest on. Both views are
+// read-only (PAGE_READONLY), or readable and writable (PAGE_READWRITE,
+// FILE_MAP_WRITE) for an environment opened for writing with
+// MDB_WRITEMAP, whose write transactions write their pages through the
+// view (as C does; FlushViewOfFile and FlushFileBuffers sync them, Sync).
 //
 //   - LMDB 0.9: CreateFileMapping and MapViewOfFile(FILE_MAP_READ) of the
 //     whole map size; the mapping handle is closed at once (the view keeps
@@ -82,13 +85,15 @@ var (
 
 const (
 	secReserve        = 0x04000000 // SEC_RESERVE
+	sectionMapWrite   = 0x0002     // SECTION_MAP_WRITE
 	sectionMapRead    = 0x0004     // SECTION_MAP_READ
 	sectionExtendSize = 0x0010     // SECTION_EXTEND_SIZE
 	viewUnmap         = 2          // ViewUnmap (SECTION_INHERIT)
 )
 
-// MapData maps size bytes of the data file f read-only, as the C release
-// of its format does on Windows (see the file comment): with reserve
+// MapData maps size bytes of the data file f, read-only or (writable,
+// MDB_WRITEMAP) for writing too, as the C release of its format does on
+// Windows (see the file comment): with reserve
 // (LMDB 1.0) a reserved view of a SEC_RESERVE section that the file grows
 // into, otherwise (LMDB 0.9) a view of the map size, or of the whole file
 // if it is shorter: the data file of a writable environment is extended
@@ -96,7 +101,7 @@ const (
 // is the end of the meta pages, which Slice refuses. The map keeps a
 // duplicate of f's handle to refresh the file size, closed with the
 // mapping. It starts with one reference, the caller's.
-func MapData(f *os.File, size int, random bool, metaEnd int, reserve bool) (*DataMap, error) {
+func MapData(f *os.File, size int, random bool, metaEnd int, reserve, writable bool) (*DataMap, error) {
 	if size <= 0 {
 		return nil, syscall.EINVAL
 	}
@@ -104,12 +109,12 @@ func MapData(f *os.File, size int, random bool, metaEnd int, reserve bool) (*Dat
 	if err != nil {
 		return nil, err
 	}
-	m := &DataMap{metaEnd: metaEnd, osMap: osMap{file: h}}
+	m := &DataMap{metaEnd: metaEnd, writable: writable, osMap: osMap{file: h}}
 	var fileSize int64
 	if reserve {
-		m.data, m.section, fileSize, err = mapReserved(h, size)
+		m.data, m.section, fileSize, err = mapReserved(h, size, writable)
 	} else {
-		m.data, fileSize, err = mapWhole(h, size)
+		m.data, fileSize, err = mapWhole(h, size, writable)
 	}
 	if err != nil {
 		windows.CloseHandle(h)
@@ -121,9 +126,10 @@ func MapData(f *os.File, size int, random bool, metaEnd int, reserve bool) (*Dat
 }
 
 // mapWhole is mdb_env_map of LMDB 0.9: as much of size as the file holds
-// is mapped (extending the file is the caller's, ExtendFile). Returns the
-// view and the file's size.
-func mapWhole(h windows.Handle, size int) ([]byte, int64, error) {
+// is mapped (extending the file is the caller's, ExtendFile), for writing
+// too with writable (MDB_WRITEMAP: PAGE_READWRITE, FILE_MAP_WRITE, as C
+// 0.9 maps it). Returns the view and the file's size.
+func mapWhole(h windows.Handle, size int, writable bool) ([]byte, int64, error) {
 	fileSize, err := handleSize(h)
 	if err != nil {
 		return nil, 0, err
@@ -133,16 +139,17 @@ func mapWhole(h windows.Handle, size int) ([]byte, int64, error) {
 		// Windows cannot map an empty file (C fails the same way).
 		return nil, 0, windows.ERROR_FILE_INVALID
 	}
-	data, err := MapView(h, int(n), false)
+	data, err := MapView(h, int(n), writable)
 	return data, fileSize, err
 }
 
 // mapReserved is mdb_env_map of LMDB 1.0: a SEC_RESERVE section over the
 // file as it is and a view of it that reserves size bytes of address
-// space. Returns the view, the section if the map keeps it (writable
-// handle; else 0, the view keeps the section alive as in C) and the file's
-// size when it was mapped.
-func mapReserved(h windows.Handle, size int) ([]byte, windows.Handle, int64, error) {
+// space. With writable (MDB_WRITEMAP) the section can be mapped for
+// writing and the view is PAGE_READWRITE, as C 1.0 maps it. Returns the
+// view, the section if the map keeps it (writable handle; else 0, the view
+// keeps the section alive as in C) and the file's size when it was mapped.
+func mapReserved(h windows.Handle, size int, writableView bool) ([]byte, windows.Handle, int64, error) {
 	fileSize, err := handleSize(h)
 	if err != nil {
 		return nil, 0, 0, err
@@ -151,10 +158,15 @@ func mapReserved(h windows.Handle, size int) ([]byte, windows.Handle, int64, err
 		return nil, 0, 0, err
 	}
 	// C asks for a writable section for a writable environment (the view
-	// itself is read-only), a read-only one for MDB_RDONLY.
+	// itself is read-only without MDB_WRITEMAP), a read-only one for
+	// MDB_RDONLY.
 	writable := true
-	section, st := createSection(h, windows.PAGE_READWRITE, sectionMapRead|sectionExtendSize)
-	if st == windows.STATUS_ACCESS_DENIED {
+	access := uint32(sectionMapRead | sectionExtendSize)
+	if writableView {
+		access |= sectionMapWrite
+	}
+	section, st := createSection(h, windows.PAGE_READWRITE, access)
+	if st == windows.STATUS_ACCESS_DENIED && !writableView {
 		writable = false
 		section, st = createSection(h, windows.PAGE_READONLY, sectionMapRead)
 	}
@@ -165,9 +177,9 @@ func mapReserved(h windows.Handle, size int) ([]byte, windows.Handle, int64, err
 	// read-only one does too where Windows allows it, so that it sees the
 	// pages other processes add (C 1.0 maps what exists then, and so does
 	// this if the reservation is refused).
-	data, st := mapSection(section, size, true)
+	data, st := mapSection(section, size, true, writableView)
 	if failed(st) && !writable {
-		data, st = mapSection(section, size, false)
+		data, st = mapSection(section, size, false, false)
 	}
 	keep := writable && !failed(st)
 	if !keep {
@@ -202,10 +214,11 @@ func createSection(h windows.Handle, protect, access uint32) (windows.Handle, wi
 	return section, windows.NTStatus(uint32(r))
 }
 
-// mapSection is NtMapViewOfSection of the section, read-only: with
-// reserve, a view of size bytes that reserves what the section does not
-// cover yet (MEM_RESERVE); otherwise a view of the whole section.
-func mapSection(section windows.Handle, size int, reserve bool) ([]byte, windows.NTStatus) {
+// mapSection is NtMapViewOfSection of the section, read-only or with
+// writable PAGE_READWRITE: with reserve, a view of size bytes that
+// reserves what the section does not cover yet (MEM_RESERVE); otherwise a
+// view of the whole section.
+func mapSection(section windows.Handle, size int, reserve, writable bool) ([]byte, windows.NTStatus) {
 	var base unsafe.Pointer
 	var viewSize uintptr
 	var allocType uintptr
@@ -222,7 +235,7 @@ func mapSection(section windows.Handle, size int, reserve bool) ([]byte, windows
 		uintptr(unsafe.Pointer(&viewSize)),
 		viewUnmap,
 		allocType,
-		windows.PAGE_READONLY,
+		uintptr(viewProtect(writable)),
 	)
 	st := windows.NTStatus(uint32(r))
 	if failed(st) {
@@ -233,8 +246,18 @@ func mapSection(section windows.Handle, size int, reserve bool) ([]byte, windows
 		n = min(size, n)
 	}
 	// unsafe: base is the start of a view of at least n bytes, which stays
-	// mapped until unmap; nothing writes it through this mapping.
+	// mapped until unmap; a writable one is written only as DataMap's
+	// comment says (WritablePage, WriteMeta).
 	return unsafe.Slice((*byte)(base), n), st
+}
+
+// viewProtect is the page protection of a view: PAGE_READWRITE for a
+// writable map (MDB_WRITEMAP), else PAGE_READONLY.
+func viewProtect(writable bool) uint32 {
+	if writable {
+		return windows.PAGE_READWRITE
+	}
+	return windows.PAGE_READONLY
 }
 
 // viewSize is the size of the data file, which a reserved view shows once
@@ -282,7 +305,8 @@ func (m *DataMap) Invalidate(off uint64, n int) {}
 
 // CommitPages commits n bytes at off of a reserved view, the pages a write
 // transaction takes from the end of the map (C 1.0's mdb_page_alloc,
-// mdb10.c line 2876: VirtualAlloc(MEM_COMMIT, PAGE_READONLY)). That extends
+// mdb10.c line 2876: VirtualAlloc(MEM_COMMIT, PAGE_READONLY, or
+// PAGE_READWRITE with MDB_WRITEMAP)). That extends
 // the file by these pages and the segment the file's sections share, so
 // they show in every process's view once written (see the file comment).
 // A no-op for the other maps (LMDB 0.9: the file already has the map
@@ -296,15 +320,36 @@ func (m *DataMap) CommitPages(off, n int) error {
 		return syscall.EINVAL
 	}
 	// Committing pages of a reserved view of a file-backed section only
-	// makes them readable: it changes no bytes a slice handed out could see.
-	_, err := windows.VirtualAlloc(uintptr(unsafe.Pointer(&m.data[off])), uintptr(n), windows.MEM_COMMIT, windows.PAGE_READONLY)
+	// makes them accessible: it changes no bytes a slice handed out could
+	// see.
+	_, err := windows.VirtualAlloc(uintptr(unsafe.Pointer(&m.data[off])), uintptr(n), windows.MEM_COMMIT, viewProtect(m.writable))
 	return err
+}
+
+// Sync is MDB_MSYNC (FlushViewOfFile) of n bytes at off of the view, cut
+// at its end. It starts the writes and returns, like MS_ASYNC (async makes
+// no difference); the caller flushes the file (FlushFileBuffers,
+// Fdatasync) for MS_SYNC, as C's mdb_env_sync does. rlmdb DataMap::sync.
+func (m *DataMap) Sync(off, n int, async bool) error {
+	if off < 0 || n < 0 {
+		return syscall.EINVAL
+	}
+	end := off + n
+	if end < off || end > len(m.data) {
+		end = len(m.data)
+	}
+	if off >= end {
+		return nil
+	}
+	// unsafe: [off, end) lies inside the view; flushing changes no bytes,
+	// it only writes them back to the file.
+	return windows.FlushViewOfFile(uintptr(unsafe.Pointer(&m.data[off])), uintptr(end-off))
 }
 
 // MapView maps the first n bytes of the file h, which must be at least that
 // long, read-only (PAGE_READONLY, FILE_MAP_READ: the data file) or
 // read/write (PAGE_READWRITE, FILE_MAP_WRITE: the lock file, mdb.c line
-// 4937). The mapping handle is closed at once; the view keeps the section
+// 4937, and a 0.9 data file with MDB_WRITEMAP, line 4122). The mapping handle is closed at once; the view keeps the section
 // alive, as in C. UnmapView removes the view.
 func MapView(h windows.Handle, n int, writable bool) ([]byte, error) {
 	if n <= 0 {

@@ -286,7 +286,7 @@ func writeAsCommit(t *testing.T, data string, b []byte, off int) {
 	_, err = f.WriteAt(b, int64(off))
 	must(t, err)
 	if sys.MapNeedsInvalidate {
-		m, err := sys.MapData(f, off+len(b), false, 0, false)
+		m, err := sys.MapData(f, off+len(b), false, 0, false, false)
 		must(t, err)
 		m.Invalidate(uint64(off), len(b))
 		m.Release()

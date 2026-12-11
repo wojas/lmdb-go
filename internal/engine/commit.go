@@ -33,11 +33,19 @@
 // meta page refers to.
 //
 // A transaction without dirty pages commits without writing anything.
+//
+// With MDB_WRITEMAP the dirty pages are pages of the writable map: step 3
+// writes nothing (C's mdb_page_flush only clears the dirty flags then),
+// step 4 is msync of the map up to the transaction's last page, and step 5
+// writes the meta page through the map (mm_txnid last) and syncs it with
+// msync (MDB_MAPASYNC: MS_ASYNC; macOS: an F_FULLFSYNC too; Windows: a
+// FlushFileBuffers too, which C 0.9 lacks, rlmdb KNOWN_C_BUGS.md row 86).
 
 package engine
 
 import (
 	"os"
+	"runtime"
 
 	"github.com/PowerDNS/lmdb-go/internal/format"
 	"github.com/PowerDNS/lmdb-go/internal/sys"
@@ -87,7 +95,7 @@ func (t *Txn) prepare0() (bool, error) {
 	if err := t.pageFlush(); err != nil {
 		return false, err
 	}
-	if err := t.env.Sync(false); err != nil {
+	if err := t.env.syncPages(t.dmap, false, t.nextPgno); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -186,8 +194,30 @@ func (t *Txn) writePages(pgnos []uint64) error {
 
 // writeRuns writes the prepared dirty pages runs (ascending), contiguous
 // runs batched into one write of up to commitPages pages, then drops them
-// from the dirty list (mt_dirty_room grows accordingly).
+// from the dirty list (mt_dirty_room grows accordingly). With MDB_WRITEMAP
+// the pages are in the map already: nothing is written (C's
+// mdb_page_flush only clears the dirty flags then; Env.syncPages takes
+// them to the disk).
 func (t *Txn) writeRuns(runs []flushEntry) error {
+	if !t.w.dirty.isMapped() {
+		if err := t.writeBatches(runs); err != nil {
+			return err
+		}
+	}
+	// Drop the written pages from the dirty list (both ascending).
+	j := 0
+	t.w.dirty.retain(func(pgno uint64, _ []byte) bool {
+		for j < len(runs) && runs[j].pgno < pgno {
+			j++
+		}
+		return j >= len(runs) || runs[j].pgno != pgno
+	})
+	t.w.dirtyRoom += len(runs)
+	return nil
+}
+
+// writeBatches is the writing part of writeRuns.
+func (t *Txn) writeBatches(runs []flushEntry) error {
 	ps := t.pageSize
 	f := t.env.dataFile
 	d := t.w.dirty
@@ -218,15 +248,6 @@ func (t *Txn) writeRuns(runs []flushEntry) error {
 		return err
 	}
 	t.invalidateMap(wpos, wsize)
-	// Drop the written pages from the dirty list (both ascending).
-	j := 0
-	d.retain(func(pgno uint64, _ []byte) bool {
-		for j < len(runs) && runs[j].pgno < pgno {
-			j++
-		}
-		return j >= len(runs) || runs[j].pgno != pgno
-	})
-	t.w.dirtyRoom += len(runs)
 	return nil
 }
 
@@ -362,7 +383,12 @@ func (t *Txn) commitID() uint64 {
 // file but the commit is not, so it gets the same treatment, where C
 // returns the error and leaves the page (rlmdb KNOWN_C_BUGS.md row 41).
 // Publishing a txnid is the caller's business. rlmdb's write_meta_page.
+// With MDB_WRITEMAP the page is written through the map instead
+// (writeMetaMapped).
 func (e *Env) writeMetaPage(m *sys.DataMap, toggle int, meta, restore *format.Meta, buf *[format.MetaSize]byte, forceSync bool) error {
+	if e.writeMap() {
+		return e.writeMetaMapped(m, toggle, meta, restore, buf, forceSync)
+	}
 	ps := e.pageSize
 	meta.Write(buf[:])
 	off := int64(toggle*ps + e.layout.MetaOffset() + format.MetaMapSize)
@@ -426,24 +452,105 @@ func (e *Env) writeDuplicateMeta(m *sys.DataMap, meta *format.Meta, buf *[format
 	if testHookMetaWrite != nil {
 		testHookMetaWrite(e, toggle)
 	}
-	syncFD := e.flags.Load()&format.NoSync == 0
-	f := e.dataFile
-	if syncFD && e.metaFile != nil {
-		f = e.metaFile
+	var err error
+	if e.writeMap() {
+		// Through the map, as the commit's first meta page.
+		if !e.storeMetaMapped(m, toggle, meta, buf) {
+			err = format.Corrupted
+		} else if err = e.syncMetaMapped(m, toggle, true); err == nil {
+			err = e.injectedMetaSyncError()
+		}
+	} else {
+		syncFD := e.flags.Load()&format.NoSync == 0
+		f := e.dataFile
+		if syncFD && e.metaFile != nil {
+			f = e.metaFile
+		}
+		err = sys.Pwrite(f, buf[format.MetaMapSize:], off)
+		if err == nil && sys.DSyncNeedsFdatasync && syncFD && e.metaFile != nil {
+			// O_DSYNC does not flush the drive cache on macOS.
+			err = sys.Fdatasync(e.metaFile)
+		}
+		if err == nil {
+			err = e.injectedMetaSyncError()
+		}
+		invalidateMap(m, uint64(toggle*ps), ps)
 	}
-	err := sys.Pwrite(f, buf[format.MetaMapSize:], off)
-	if err == nil && sys.DSyncNeedsFdatasync && syncFD && e.metaFile != nil {
-		// O_DSYNC does not flush the drive cache on macOS.
-		err = sys.Fdatasync(e.metaFile)
-	}
-	if err == nil {
-		err = e.injectedMetaSyncError()
-	}
-	invalidateMap(m, uint64(toggle*ps), ps)
 	if err == nil {
 		return true
 	}
 	e.fatal.Store(true)
 	_, txnid, ok := e.metaIDsIn(m, toggle)
 	return ok && txnid == meta.TxnID
+}
+
+// writeMetaMapped is writeMetaPage with MDB_WRITEMAP, as the MDB_WRITEMAP
+// branch of mdb_env_write_meta: the tail of the meta page, from
+// mm_mapsize on, is written through the map m, mm_txnid last
+// (storeMetaMapped), then synced (syncMetaMapped) unless the flags say
+// not to. If the sync fails, restore is written over the page in the map,
+// as the failed write is put back without the flag (C leaves the new page
+// there, rlmdb KNOWN_C_BUGS.md row 41), the environment is made unusable,
+// and the error is returned. rlmdb write_meta_mapped.
+func (e *Env) writeMetaMapped(m *sys.DataMap, toggle int, meta, restore *format.Meta, buf *[format.MetaSize]byte, forceSync bool) error {
+	if testHookMetaWrite != nil {
+		testHookMetaWrite(e, toggle)
+	}
+	if !e.storeMetaMapped(m, toggle, meta, buf) {
+		e.fatal.Store(true)
+		return format.Corrupted
+	}
+	err := e.syncMetaMapped(m, toggle, forceSync)
+	if err == nil {
+		err = e.injectedMetaSyncError()
+	}
+	if err != nil {
+		if restore != nil {
+			e.storeMetaMapped(m, toggle, restore, buf)
+		}
+		e.fatal.Store(true)
+		return err
+	}
+	return nil
+}
+
+// storeMetaMapped stores the tail of meta, from mm_mapsize on, in meta
+// page toggle of the writable map m, with buf as scratch: mm_txnid last,
+// with an atomic store after the other fields, as C does with
+// MDB_WRITEMAP (sys.DataMap.WriteMeta). It reports false, storing
+// nothing, if the map cannot take it (not writable, or a file shorter
+// than the meta pages). rlmdb store_meta_mapped.
+func (e *Env) storeMetaMapped(m *sys.DataMap, toggle int, meta *format.Meta, buf *[format.MetaSize]byte) bool {
+	meta.Write(buf[:])
+	off := toggle*e.pageSize + e.layout.MetaOffset() + format.MetaMapSize
+	fields := buf[format.MetaMapSize:format.MetaTxnID]
+	return m.WriteMeta(off, fields, meta.TxnID)
+}
+
+// syncMetaMapped syncs meta page toggle of the writable map m, as
+// mdb_env_write_meta does with MDB_WRITEMAP: nothing with MDB_NOSYNC, or
+// without forceSync with MDB_NOMETASYNC; otherwise msync of the page
+// (MS_ASYNC with MDB_MAPASYNC, which promises as little as MDB_NOSYNC),
+// then on macOS an F_FULLFSYNC (msync does not flush the drive's cache
+// there) and on Windows, unless asynchronous, a FlushFileBuffers
+// (FlushViewOfFile leaves the pages in the file system's cache, which C
+// 0.9 does not flush there: rlmdb KNOWN_C_BUGS.md row 86). rlmdb
+// sync_meta_mapped.
+func (e *Env) syncMetaMapped(m *sys.DataMap, toggle int, forceSync bool) error {
+	flags := e.flags.Load()
+	noSync := uint32(format.NoSync | format.NoMetaSync)
+	if forceSync {
+		noSync = format.NoSync
+	}
+	if flags&noSync != 0 {
+		return nil
+	}
+	async := flags&format.MapAsync != 0
+	if err := m.Sync(toggle*e.pageSize, e.pageSize, async); err != nil {
+		return err
+	}
+	if sys.DSyncNeedsFdatasync || (runtime.GOOS == "windows" && !async) {
+		return sys.Fdatasync(e.dataFile)
+	}
+	return nil
 }

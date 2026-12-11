@@ -377,7 +377,9 @@ func (e *Env) IncrLoadFD(fd uintptr) error {
 //
 // lmdb.h asks that no other task access the environment while the load
 // runs, and that it be opened with MDB_WRITEMAP, which neither C's load
-// nor this one needs: both write through the file. Here:
+// nor this one needs: both write through the file, with the flag or
+// without (with it, after syncing the map where the OS keeps a file's maps
+// apart from its descriptors). Here:
 //
 //   - The load fails with EBUSY while this handle has a write transaction
 //     (or SetMapSize, a copy taking its snapshot, another load runs), or
@@ -450,6 +452,16 @@ func (e *Env) IncrLoadFrom(r io.Reader) error {
 	defer e.gate.open()
 	if e.snapshotPinned() {
 		return syscall.EBUSY
+	}
+	// The load writes through the descriptor, as C's does. Where a map does
+	// not share the descriptor's pages (OpenBSD), what earlier commits
+	// wrote through a writable map (MDB_WRITEMAP) must reach the file
+	// first, or writing those pages back later would undo the load (rlmdb
+	// Exclusive::take).
+	if sys.MapNeedsInvalidate && e.writeMap() {
+		if err := m.Sync(0, m.Len(), false); err != nil {
+			return err
+		}
 	}
 	var loaded incrLoaded
 	err = e.incrLoad(m, bufio.NewReaderSize(r, incrLoadBuffer), &loaded)

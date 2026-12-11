@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"syscall"
 
 	"github.com/PowerDNS/lmdb-go/internal/format"
@@ -238,6 +239,15 @@ func (e *Env) beginWrite() (*Txn, error) {
 	w.freePgs = w.freePgs[:0]
 	w.loose = w.loose[:0]
 	w.dirtyRoom = int(e.dirtyLimit.Load())
+	if e.writeMap() {
+		// With MDB_WRITEMAP the dirty pages are the map's (C: mdb_page_alloc
+		// takes me_map + pgno * psize). C 1.0 keeps no dirty list then, so
+		// it never runs out of room and never spills.
+		w.dirty.useMap(m)
+		if !t.l.SpillsWithWriteMap() {
+			w.dirtyRoom = math.MaxInt / 2
+		}
+	}
 	w.pghead, w.pglast = nil, 0
 	// me_pgoldest never exceeds the snapshot (mdb_find_oldest returns at
 	// most txnid - 1); a larger one is from before an incremental load
