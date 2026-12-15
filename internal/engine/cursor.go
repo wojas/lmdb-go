@@ -436,49 +436,9 @@ func searchPage(mp format.Page, cmp format.Comparator, ksize int, key []byte) (i
 		// both keys have 8 bytes, their first 8 bytes compared as
 		// big-endian integers decide most probes without the call to
 		// bytes.Compare (memcmp order either way).
-		b, base, pb := mp.B, mp.L.PageHdr, mp.L.PtrBase
-		var key8 uint64
-		hasKey8 := len(key) >= 8
-		if hasKey8 {
-			key8 = binary.BigEndian.Uint64(key)
-		}
-		for low <= high {
-			i = (low + high) >> 1
-			p := base + 2*i
-			if p+2 > len(b) {
-				return 0, false, false, format.Corrupted
-			}
-			off := int(binary.NativeEndian.Uint16(b[p:])) + pb
-			if off+format.NodeSize > len(b) {
-				return 0, false, false, format.Corrupted
-			}
-			s := off + format.NodeSize
-			ks := int(binary.NativeEndian.Uint16(b[off+6:]))
-			if ks > len(b)-s {
-				return 0, false, false, format.Corrupted
-			}
-			nk := b[s : s+ks]
-			if hasKey8 && len(nk) >= 8 {
-				if v := binary.BigEndian.Uint64(nk); v != key8 {
-					if key8 > v {
-						low = i + 1
-						rc = 1
-					} else {
-						high = i - 1
-						rc = -1
-					}
-					continue
-				}
-			}
-			rc = bytes.Compare(key, nk)
-			if rc == 0 {
-				break
-			}
-			if rc > 0 {
-				low = i + 1
-			} else {
-				high = i - 1
-			}
+		var corrupt bool
+		if i, rc, corrupt = searchMemn(mp.B, mp.L.PageHdr, mp.L.PtrBase, low, high, key); corrupt {
+			return 0, false, false, format.Corrupted
 		}
 	} else {
 		for low <= high {
@@ -503,6 +463,74 @@ func searchPage(mp format.Page, cmp format.Comparator, ksize int, key []byte) (i
 	}
 	exact := rc == 0 && nkeys > 0
 	return i, i < nkeys, exact, nil
+}
+
+// searchMemn is searchPage's loop for the default order on page b (base:
+// PAGEHDRSZ, where mp_ptrs starts; pb: PAGEBASE): it returns the last index
+// probed and the sign of the last comparison, or corrupt if a probe
+// reaches outside the page. It reads node i's key as Page.NodeKey does
+// (the same checks, NUMKEYS read once). Where both keys have 8 bytes,
+// their first 8 bytes compared as big-endian integers decide most probes
+// without the call to bytes.Compare (memcmp order either way).
+//
+// The checks are written so that the compiler can prove every read in
+// range (go build -gcflags=-d=ssa/check_bce/debug=1): a probe's pointer
+// is checked as p <= len(b)-2, its node as off <= len(b)-8 and then
+// sliced once (nd, whose capacity is then known to be at least 8, so the
+// slice needs no mask), and the key size against len(nd). That drops the
+// bounds checks and slice masks the per-read sub-slices of b cost; only
+// the 8-byte prefix read keeps one compare. The loop is a function of its
+// own so that its few live values stay in registers.
+func searchMemn(b []byte, base, pb, low, high int, key []byte) (i, rc int, corrupt bool) {
+	if base < 0 || pb < 0 || pb > 1<<16 || low < 0 {
+		// Never: the layout's constants and searchPage's start. Bounds
+		// the offsets for the compiler.
+		return 0, 0, low <= high
+	}
+	n := len(b)
+	var key8 uint64
+	hasKey8 := len(key) >= 8
+	if hasKey8 {
+		key8 = binary.BigEndian.Uint64(key)
+	}
+	for low <= high {
+		i = (low + high) >> 1
+		p := base + 2*i
+		if p < 0 || p > n-2 { // p >= 0 always: low >= 0, high >= low
+			return 0, 0, true
+		}
+		off := int(binary.NativeEndian.Uint16(b[p:p+2])) + pb
+		if off > n-format.NodeSize {
+			return 0, 0, true
+		}
+		nd := b[off:] // the node: header, key, data
+		ks := int(binary.NativeEndian.Uint16(nd[6:8]))
+		if ks > len(nd)-format.NodeSize {
+			return 0, 0, true
+		}
+		if hasKey8 && ks >= 8 {
+			if v := binary.BigEndian.Uint64(nd[8:16]); v != key8 {
+				if key8 > v {
+					low = i + 1
+					rc = 1
+				} else {
+					high = i - 1
+					rc = -1
+				}
+				continue
+			}
+		}
+		rc = bytes.Compare(key, nd[format.NodeSize:format.NodeSize+ks])
+		if rc == 0 {
+			break
+		}
+		if rc > 0 {
+			low = i + 1
+		} else {
+			high = i - 1
+		}
+	}
+	return i, rc, false
 }
 
 // newXCursor sets up x as the sub-cursor for entry (mdb_xcursor_init0);
