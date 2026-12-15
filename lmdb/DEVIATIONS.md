@@ -433,12 +433,18 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
     `IncrLoadFD` returns `EBUSY` while a write transaction of the `Env`
     is open, on any thread, and the compacting copy takes no writer lock.
   * Where rlmdb's C API returns `EDEADLK` to the thread that began such a
-    transaction, for its next write transaction, this package does not:
-    Go cannot tell that thread from a later one with the same id (Linux,
-    FreeBSD and Windows reuse thread ids), so the check covers open
-    transactions only, and that thread's next write transaction takes the
-    mutex it still holds as C does (on Linux and FreeBSD it waits for
-    ever).
+    transaction, for its next write transaction, this package does not
+    (owner's decision, 2026-12-15): that thread's next write transaction
+    takes the mutex it still holds as C does (on Linux and FreeBSD it
+    waits for ever). rlmdb names threads by a counter in thread-local
+    storage that no later thread gets; Go has only the ids of the lock's
+    C library (`pthread_self`, `GetCurrentThreadId`), which are reused
+    soon after a thread exits, so a stale id could refuse, or panic in,
+    an unrelated later thread that should take the mutex over from the
+    dead one. The kernel's thread ids (`gettid` on Linux, `thr_self` on
+    FreeBSD) are reused only much later and would mostly do, but reading
+    them on every write transaction was judged not worth it for now. The
+    check covers open transactions only.
   * The threads are told apart by what the lock file's C library calls
     them (`pthread_self`; Windows: `GetCurrentThreadId`), without a lock
     file (`NoLock`) by the kernel's thread ids, which are not read on
