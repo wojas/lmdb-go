@@ -42,30 +42,104 @@ did not, and one the owner rejected.
 
 ## In use
 
-| Technique | Where | Effect (Linux x86-64 unless said) |
-|---|---|---|
-| **Checks the compiler can prove.** One check written as the compiler needs it (`p < 0 \|\| p > len(b)-2`, `off > len(b)-8`), then slice the region once (`nd := b[off:]`) and read within it; the loop in a function of its own, so its values stay in registers | `searchMemn`, `internal/engine/cursor.go` (`eb6c009`) | bounds checks per probe 5 -> 1; page search 24-27% faster (Apple silicon 7-16%); gets 0.92-0.96, puts 0.97-0.99 end to end |
-| **8-byte key prefixes as integers.** In the default (memcmp) order, the first 8 bytes of both keys compared as big-endian `uint64`, `bytes.Compare` only when they are equal | `searchMemn` | puts 0.95-0.99, lookups 0.93 (RESULTS.md, "Linux x86-64 on real hardware") |
-| **One search, not two.** Pass the position a search found to the next step instead of searching again; fill a slot in place instead of copying a temporary into it | `dirtyPages.add`, `overlapsAt`, `insertAt`, `occupy` (`416c882`) | one-put commits with `WriteMap` 2-3% in a micro benchmark; noise end to end |
-| **Reuse instead of allocate.** One write `Txn` per `Env` with its tables, dirty list, page pool, cursor arena and scratch (C's `me_txn0`); a parent keeps its last child's memory; overflow runs pooled by length | `writerState.txn`, `wstate`, `spareChild` | Update 30 -> 1 allocation; one-put commit 18.5 -> 8.4 us on macOS (RESULTS.md, "Stage 3") |
-| **Reader slots kept for reuse.** A read transaction that ends keeps its slot, idle, for the next one: no reader mutex and no cgo call per read transaction | `internal/engine/slotpool.go` | RESULTS.md, "Stage 4" |
-| **Copy only the used parts of a touched page** (as `mdb_page_copy`), zeroing the gap | `copyPage`, `internal/engine/pageops.go` | one-put commits -5%, puts -4% |
-| **`pwritev` for runs of contiguous pages** on Linux, from an iovec array kept in the transaction | `internal/sys/pagewrite_linux.go` | puts 0.97-0.98 |
-| **Write cursors step within the page** (rlmdb's step) | `stepInPlace`, `internal/engine/wcursor.go` | write-cursor `Next` 52 -> 23 ns (v1 27.6) |
+Numbers are from Linux x86-64 unless said otherwise. Ratios are new/old
+time: below 1 means faster.
+
+### Checks the compiler can prove
+
+Write a bounds check in the form the compiler can use, such as
+`p < 0 || p > len(b)-2` or `off > len(b)-8`. Then slice the region once
+(`nd := b[off:]`) and read only within that slice. The compiler drops the
+bounds checks and slice masks that per-read sub-slices of the page cost.
+Putting the loop in a function of its own keeps its few values in
+registers.
+
+`searchMemn` in `internal/engine/cursor.go` does this (`eb6c009`). It cut
+the bounds checks per probe from 5 to 1. The page search alone became
+24-27% faster (7-16% on Apple silicon). End to end, gets went to 0.92-0.96
+and puts to 0.97-0.99.
+
+### 8-byte key prefixes as integers
+
+In the default (memcmp) order, the search compares the first 8 bytes of
+both keys as big-endian `uint64` values. It calls `bytes.Compare` only
+when they are equal or a key is shorter. This is also in `searchMemn`.
+Puts went to 0.95-0.99 and in-cache lookups to 0.93 (RESULTS.md, "Linux
+x86-64 on real hardware").
+
+### One search, not two
+
+Pass the position a search found to the next step instead of searching
+again, and fill a slot in place instead of copying a temporary into it.
+`dirtyPages.add` does this with `overlapsAt`, `insertAt` and `occupy`
+(`416c882`). One-put commits with `WriteMap` gained 2-3% in a micro
+benchmark; end to end it is within the noise.
+
+### Reuse instead of allocate
+
+One write `Txn` per `Env` keeps its tables, dirty list, page pool, cursor
+arena and scratch buffers from one transaction to the next, as C reuses
+`me_txn0` (`writerState.txn`, `wstate`). A parent keeps its last child's
+memory for the next child (`spareChild`), and overflow runs are pooled by
+length. An `Update` with one put went from 30 allocations to 1, and a
+one-put commit on macOS from 18.5 to 8.4 us (RESULTS.md, "Stage 3").
+
+### Reader slots kept for reuse
+
+A read transaction that ends keeps its reader slot, idle, for the next
+one, so a read transaction takes neither the reader mutex nor a cgo call
+(`internal/engine/slotpool.go`; RESULTS.md, "Stage 4").
+
+### Copy only the used parts of a page
+
+Touching a page copies its header, pointers and nodes, as C's
+`mdb_page_copy` does, and zeroes the free gap between them instead of
+copying it (`copyPage`, `internal/engine/pageops.go`). One-put commits
+became 5% faster and puts 4%.
+
+### pwritev on Linux
+
+Runs of contiguous pages go to `pwritev(2)` from an iovec array kept in
+the transaction (`internal/sys/pagewrite_linux.go`). Puts went to
+0.97-0.98.
+
+### Write cursors step within the page
+
+A write cursor's `Next` and `Prev` stay on the page when they can, as
+rlmdb's do (`stepInPlace`, `internal/engine/wcursor.go`). A write cursor's
+`Next` went from 52 to 23 ns (lmdb-go v1: 27.6).
 
 ## Tried, not kept
 
-| Technique | Why not |
-|---|---|
-| `unsafe` loads in the page search (`513e989`, reverted in `75f5621`) | owner: no new `unsafe` without approval; the plain version above turned out faster |
-| fixed-size array views of pages (`(*[65536]byte)(...)`) to drop the remaining checks | owner: too hacky and fragile; never built |
-| branch-free binary search | not equivalent to C's probe sequence on pages that need not be sorted; masking C's step was 15-40% slower |
-| page references in the write cursors | built and tested: 1-2% on random writes, 2% slower appends (RESULTS.md, "Not kept: page references") |
-| a 4096-entry cache in front of the dirty list's search | 0.99 at n = 1 000 000 |
-| copying a touched page whole instead of zeroing its gap | 1.02-1.05 slower, and it changes the gap bytes written |
-| positioning the free-list save's cursors on their own stack | 1.00 and 0.99 |
-| `slices.Sort` for the free list's sort; `GOAMD64=v3`; `-gcflags=-B` | below the noise of a whole commit |
-| reshaping the search loop (smaller loop body) without the provable checks above | 1.5-2.5% on x86-64 (30% on Apple silicon); superseded by the checks above |
+**`unsafe` loads in the page search** (`513e989`, reverted in `75f5621`).
+The owner rejected them: no new `unsafe` without approval. The plain
+version above turned out faster anyway.
+
+**Fixed-size array views of pages** (`(*[65536]byte)(...)`), to drop the
+remaining checks. The owner found it too hacky and fragile; it was never
+built.
+
+**A branch-free binary search.** It is not equivalent to C's probe
+sequence on pages that need not be sorted. Masking C's own step instead
+was 15-40% slower.
+
+**Page references in the write cursors.** Built and tested, it gained
+1-2% on random writes and cost 2% on appends (RESULTS.md, "Not kept: page
+references").
+
+**Copying a touched page whole** instead of zeroing its gap was 2-5%
+slower, and it would change the gap bytes written.
+
+**Smaller items below the noise of a whole commit:**
+
+* a 4096-entry cache in front of the dirty list's search (0.99 at
+  n = 1 000 000);
+* positioning the free-list save's cursors on their own stack (1.00 and
+  0.99);
+* `slices.Sort` for the free list's sort;
+* `GOAMD64=v3` builds and `-gcflags=-B`;
+* a smaller search loop body without the provable checks (1.5-2.5%, 30% on
+  Apple silicon), superseded by the checks above.
 
 ## What remains
 
