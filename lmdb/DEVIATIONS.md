@@ -416,8 +416,13 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
     that began the transaction until that thread exits, and the next
     writer recovers it as from a dead writer. C and v1 commit and ignore
     the failed unlock, and every later writer of any process waits for
-    ever. `Abort` reports nothing, as C: it aborts, and the mutex stays as
-    after `Commit` (rlmdb's C API ends the process there).
+    ever. `Abort` there panics, as rlmdb's C API ends the process: it
+    cannot return an error, and aborting would leave the mutex held, so
+    every later writer of every process would wait for ever without a
+    word. It leaves the transaction open, so that its own thread can
+    still end it; C and v1 abort and leave the mutex held. The finalizer of an unreachable write
+    transaction still aborts it (on another thread): the mutex stays with
+    the beginning thread until it exits and is then recovered.
   * `Rollback`, a plain `Copy` (`CopyFD`, and `CopyFlag` and
     `CopyFDFlag` without `CopyCompact`) and `IncrDump` (`IncrDumpFD`),
     which take the writer lock, return `EDEADLK` on a thread that has a

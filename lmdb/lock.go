@@ -89,6 +89,15 @@ func openLock(path string, mode os.FileMode, maxReaders uint32, readOnly bool, f
 // Android, whose mutex is not robust and any thread unlocks.
 var ErrTxnWrongThread = errors.New("lmdb: write transaction committed on another OS thread than the one that began it")
 
+// errAbortWrongThread is the panic of Txn.Abort for a write transaction
+// on another OS thread than the one that began it, where the writer mutex
+// belongs to that thread.  Abort has no error result, and an abort there
+// would leave the mutex held, so that every later writer of every process
+// waits for ever without a word; the panic reports the program error
+// instead (rlmdb's C API ends the process).  Commit and Prepare return
+// ErrTxnWrongThread, as they can.
+var errAbortWrongThread = errors.New("lmdb: write transaction aborted on another OS thread than the one that began it; its writer mutex belongs to that thread, so only that thread can end it")
+
 // txnThreadError is the error ErrTxnWrongThread describes: it wraps that
 // and the writer mutex's errno.
 type txnThreadError struct {

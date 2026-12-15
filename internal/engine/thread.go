@@ -17,7 +17,10 @@
 //     lock stays with the thread that began the transaction until that
 //     thread exits, when the next writer recovers it as a dead owner's.
 //     Prepare on another thread fails and leaves the transaction open.
-//     Abort cannot fail: it aborts, and the lock stays as after Commit.
+//     Abort cannot fail (mdb_txn_abort has no result), and an abort there
+//     would leave the lock held, so that every later writer waits for
+//     ever without a word: rlmdb's C API ends the process instead, and
+//     package lmdb panics (OnWrongThread), leaving the transaction open.
 //
 // Beyond rlmdb, and beyond C, which wait for ever there too: Rollback, a
 // plain copy and an incremental dump take the writer lock, and on the
@@ -79,6 +82,16 @@ func (e *Env) pinWriter() (uint64, error) {
 // writer lock belongs to the thread that took it.
 func (t *Txn) onOtherThread() bool {
 	return t.env.writerThreadOwned && t.endsOnOtherThread()
+}
+
+// OnWrongThread reports whether t is an open top-level write transaction
+// that the calling thread cannot end: the writer lock belongs to the
+// thread that began it, and this is another one. Package lmdb panics in
+// Abort then, as rlmdb's C API ends the process: Abort cannot report an
+// error, and aborting would leave the lock held and every later writer
+// waiting for ever. Commit and Prepare return ErrOtherThread.
+func (t *Txn) OnWrongThread() bool {
+	return t.w != nil && t.w.parent == nil && t.w.locked && t.onOtherThread()
 }
 
 // endsOnOtherThread reports whether the calling thread is known not to be

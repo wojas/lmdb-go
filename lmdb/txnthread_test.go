@@ -275,3 +275,70 @@ func TestEnv_writerLockOnWriterThread(t *testing.T) {
 		mustOK(t, env.Close())
 	}
 }
+
+// Abort on another thread than the transaction's, where the writer mutex
+// belongs to a thread, panics (rlmdb's C API ends the process) and leaves
+// the transaction open for its own thread, which aborts it.
+func TestTxn_Abort_wrongThread(t *testing.T) {
+	requireLockFile(t)
+	switch runtime.GOOS {
+	case "linux", "freebsd", "illumos", "solaris", "windows":
+	default:
+		t.Skip("the writer lock is a semaphore, which belongs to no thread")
+	}
+	if os.Getenv("LMDB_TEST_NO_ROBUST_MUTEX") != "" {
+		t.Skip("no robust mutexes here (LMDB_TEST_NO_ROBUST_MUTEX: QEMU user emulation)")
+	}
+	env := setup(t)
+	defer clean(env, t)
+	db, err := openRoot(env, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	began := make(chan *Txn)
+	tried := make(chan struct{})
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		txn, err := env.BeginTxn(nil, 0)
+		if err != nil {
+			t.Error(err)
+			close(began)
+			return
+		}
+		if err := txn.Put(db, []byte("k"), []byte("v"), 0); err != nil {
+			t.Error(err)
+		}
+		began <- txn
+		<-tried
+		// Still open: its own thread commits it.
+		if err := txn.Commit(); err != nil {
+			t.Errorf("Commit on the transaction's thread: %v", err)
+		}
+	}()
+	txn := <-began
+	if txn == nil {
+		t.FailNow()
+	}
+	panicked := make(chan interface{})
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		defer func() { panicked <- recover() }()
+		txn.Abort()
+	}()
+	p := <-panicked
+	close(tried)
+	<-ended
+	if p != errAbortWrongThread {
+		t.Fatalf("Abort on another thread: panic %v, want errAbortWrongThread", p)
+	}
+	if err := env.Update(func(txn *Txn) error {
+		_, err := txn.Get(db, []byte("k"))
+		return err
+	}); err != nil {
+		t.Fatalf("after the refused Abort: %v", err)
+	}
+}

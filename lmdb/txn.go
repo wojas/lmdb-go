@@ -266,11 +266,18 @@ func (txn *Txn) commit() error {
 // Abort discards pending writes in the transaction and clears the finalizer on
 // txn.  A Txn cannot be used again after Abort is called.
 //
-// Abort reports no error, as mdb_txn_abort: a write transaction aborted on
-// another OS thread than the one that began it is aborted, and on Linux,
-// FreeBSD, illumos, Solaris and Windows its writer mutex stays with the
-// beginning thread until that thread exits (see ErrTxnWrongThread).
-// rlmdb's C API ends the process there instead.
+// Abort reports no error, as mdb_txn_abort.  On Linux, FreeBSD, illumos,
+// Solaris and Windows, where the writer mutex belongs to the thread that
+// took it, Abort of a write transaction on another OS thread than the one
+// that began it panics (rlmdb's C API ends the process there; C and v1
+// abort and leave the mutex held, so every later writer waits for ever).
+// It panics because Abort cannot return an error, and aborting without
+// one would leave that silent hang.  The transaction stays open: its own
+// thread may still end it.  The
+// finalizer of an unreachable transaction, which runs on another thread,
+// aborts it as before: once the thread that began it has exited, the
+// next writer recovers the mutex as from a writer that died.  See
+// ErrTxnWrongThread.
 //
 // See mdb_txn_abort.
 func (txn *Txn) Abort() {
@@ -278,6 +285,16 @@ func (txn *Txn) Abort() {
 		panic("managed transaction cannot be aborted directly")
 	}
 
+	if !txn.ended() && txn._txn.OnWrongThread() {
+		// A panic, not an error: Abort has no error to return (its
+		// signature is v1's and mdb_txn_abort's), and aborting anyway
+		// cannot release the writer mutex from this thread, so every
+		// later writer of every process would wait for ever without a
+		// word.  Not aborting leaves the transaction to its own thread,
+		// which can still end it.  rlmdb's C API ends the process here
+		// for the same reason; a panic can at least be recovered.
+		panic(errAbortWrongThread)
+	}
 	runtime.SetFinalizer(txn, nil)
 	txn.abort()
 }
