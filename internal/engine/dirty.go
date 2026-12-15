@@ -387,16 +387,18 @@ func (d *dirtyPages) allocData(n, off int, data []byte) []byte {
 // occupy puts buf into an empty slot for pgno (not yet indexed), as the
 // youngest dirty page.
 func (d *dirtyPages) occupy(pgno uint64, buf []byte) pageSlot {
-	e := dirtyEntry{pgno, d.nextAge, buf}
-	d.nextAge++
+	var s pageSlot
 	if k := len(d.vacant); k > 0 {
-		s := d.vacant[k-1]
+		s = d.vacant[k-1]
 		d.vacant = d.vacant[:k-1]
-		d.slots[s] = e
-		return s
+	} else {
+		d.slots = append(d.slots, dirtyEntry{})
+		s = pageSlot(len(d.slots) - 1)
 	}
-	d.slots = append(d.slots, e)
-	return pageSlot(len(d.slots) - 1)
+	e := &d.slots[s]
+	e.pgno, e.age, e.buf = pgno, d.nextAge, buf
+	d.nextAge++
+	return s
 }
 
 // putBuf gives buf back to the pool, unless it is a page of the writable
@@ -419,7 +421,11 @@ func (d *dirtyPages) vacate(s pageSlot) {
 // insert is mdb_page_dirty: add a page buffer and return its slot; ok is
 // false (and the buffer recycled) if the page is already dirty.
 func (d *dirtyPages) insert(pgno uint64, buf []byte) (pageSlot, bool) {
-	i := d.searchIdx(pgno)
+	return d.insertAt(d.searchIdx(pgno), pgno, buf)
+}
+
+// insertAt is insert with i = searchIdx(pgno), found by the caller.
+func (d *dirtyPages) insertAt(i int, pgno uint64, buf []byte) (pageSlot, bool) {
 	if i < len(d.index) && d.index[i].pgno == pgno {
 		d.putBuf(buf)
 		return noSlot, false
@@ -492,6 +498,7 @@ func (d *dirtyPages) isMapped() bool { return d.m != nil }
 func (d *dirtyPages) add(l *format.Layout, pgno uint64, n int, init pageInit) (pageSlot, []byte, bool) {
 	ps := d.pool.pageSize
 	var page []byte
+	at := -1 // searchIdx(pgno), if known
 	if d.m == nil {
 		switch init.kind {
 		case initZeroed:
@@ -509,7 +516,11 @@ func (d *dirtyPages) add(l *format.Layout, pgno uint64, n int, init pageInit) (p
 			return noSlot, nil, false
 		}
 	} else {
-		if ps <= 0 || pgno > uint64(1<<62)/uint64(ps) || d.overlaps(pgno, n, ps) {
+		if ps <= 0 || pgno > uint64(1<<62)/uint64(ps) {
+			return noSlot, nil, false
+		}
+		at = d.searchIdx(pgno)
+		if d.overlapsAt(at, pgno, n, ps) {
 			return noSlot, nil, false
 		}
 		var ok bool
@@ -535,7 +546,10 @@ func (d *dirtyPages) add(l *format.Layout, pgno uint64, n int, init pageInit) (p
 		case initInPlace:
 		}
 	}
-	slot, ok := d.insert(pgno, page)
+	if at < 0 {
+		at = d.searchIdx(pgno)
+	}
+	slot, ok := d.insertAt(at, pgno, page)
 	if !ok {
 		return noSlot, nil, false
 	}
@@ -546,7 +560,11 @@ func (d *dirtyPages) add(l *format.Layout, pgno uint64, n int, init pageInit) (p
 // would overlap a page or run in the list: the nearest dirty page below it
 // reaches into it, or the nearest one from it on starts inside it.
 func (d *dirtyPages) overlaps(pgno uint64, n, ps int) bool {
-	i := d.searchIdx(pgno)
+	return d.overlapsAt(d.searchIdx(pgno), pgno, n, ps)
+}
+
+// overlapsAt is overlaps with i = searchIdx(pgno), found by the caller.
+func (d *dirtyPages) overlapsAt(i int, pgno uint64, n, ps int) bool {
 	pages := uint64((n + ps - 1) / ps)
 	if i < len(d.index) && d.index[i].pgno-pgno < pages {
 		return true
