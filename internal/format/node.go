@@ -53,12 +53,27 @@ func (n Node) Flags() uint16 { return n.field(nodeFlags) }
 func (n Node) KeySize() int { return int(n.field(nodeKSize)) }
 
 // DataSize is NODEDSZ: mn_lo | mn_hi << 16.
-func (n Node) DataSize() int { return int(uint32(n.Lo()) | uint32(n.Hi())<<16) }
+func (n Node) DataSize() int {
+	if len(n.B) < NodeSize {
+		return 0
+	}
+	return int(loHi(n.B))
+}
 
 // ChildPgno is NODEPGNO: mn_lo | mn_hi << 16 | mn_flags << 32.
 func (n Node) ChildPgno() uint64 {
-	return uint64(n.Lo()) | uint64(n.Hi())<<16 | uint64(n.Flags())<<32
+	if len(n.B) < NodeSize {
+		return 0
+	}
+	return uint64(loHi(n.B)) | uint64(ne.Uint16(n.B[nodeFlags:nodeFlags+2]))<<32
 }
+
+// loHi is mn_lo | mn_hi << 16 of the node header at the start of b (at
+// least NodeSize bytes): the native 32-bit word at offset 0, because mn_lo
+// and mn_hi trade places on big-endian hosts for exactly that. One read
+// at a constant offset, which the compiler proves in range after the
+// caller's length check (Lo and Hi read at offsets it cannot know).
+func loHi(b []byte) uint32 { return ne.Uint32(b[:4]) }
 
 // IsBigData reports F_BIGDATA.
 func (n Node) IsBigData() bool { return n.Flags()&FBigData != 0 }
@@ -102,24 +117,38 @@ func (n Node) DataTail() []byte {
 // InlineData is the data (NODEDATA, NODEDSZ bytes) of a leaf node without
 // F_BIGDATA: plain data, a sub-page or an MDB_db.
 func (n Node) InlineData() ([]byte, bool) {
-	off := n.DataOffset()
-	sz := n.DataSize()
-	if off > len(n.B) || sz > len(n.B)-off {
-		return nil, false
-	}
-	return n.B[off : off+sz : off+sz], true
+	_, data, ok := n.KeyAndData()
+	return data, ok
 }
 
 // KeyAndData is Key and InlineData with one bounds check: the key ends
 // where the data starts (1.0: at most one padding byte before).
+//
+// Written so that the compiler can prove the reads in range (go build
+// -gcflags=-d=ssa/check_bce/debug=1), as searchMemn is: the header's
+// fields are read at constant offsets after one length check, the data
+// is sliced once at its offset (off >= NodeSize always; the check tells
+// the compiler) and its size checked against that slice. Only the key's
+// slice keeps a check. A node too short for its header fails as before.
 func (n Node) KeyAndData() (key, data []byte, ok bool) {
-	k := n.KeySize()
-	off := n.DataOffset()
-	sz := n.DataSize()
-	if off > len(n.B) || sz > len(n.B)-off {
+	b := n.B
+	if len(b) < NodeSize {
 		return nil, nil, false
 	}
-	return n.B[NodeSize : NodeSize+k : NodeSize+k], n.B[off : off+sz : off+sz], true
+	k := int(ne.Uint16(b[nodeKSize:NodeSize]))
+	sz := int(loHi(b))
+	off := NodeSize + k
+	if n.L.EvenNodes {
+		off += k & 1 // NODEDATA: NODESIZE + EVEN(ksize)
+	}
+	if off < NodeSize || off > len(b) {
+		return nil, nil, false
+	}
+	d := b[off:]
+	if sz > len(d) {
+		return nil, nil, false
+	}
+	return b[NodeSize : NodeSize+k : NodeSize+k], d[:sz:sz], true
 }
 
 // OverflowRef is the overflow reference stored as the data of an

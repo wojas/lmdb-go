@@ -17,6 +17,8 @@
 package engine
 
 import (
+	"encoding/binary"
+
 	"github.com/PowerDNS/lmdb-go/internal/format"
 )
 
@@ -381,21 +383,26 @@ func deleteNode(l *format.Layout, p []byte, indx, ksize int) bool {
 		return false
 	}
 	first := l.PageHdr
-	if first+2*numkeys > len(p) {
+	if first < 0 || first+2*numkeys > len(p) { // first >= 0 always
 		return false
 	}
+	// C's loop over mp_ptrs, on the pointer array sliced once: the loop
+	// condition then proves every read in range (go build
+	// -gcflags=-d=ssa/check_bce/debug=1), and only the write, at j <= i,
+	// keeps a check.
+	ptrs := p[first : first+2*numkeys]
 	below := nodeOfs - l.PtrBase
 	j := 0
-	for i := 0; i < numkeys; i++ {
-		if i == indx {
+	for i := 0; i < len(ptrs)-1; i += 2 {
+		if i == 2*indx {
 			continue
 		}
-		v := int(hdr16(p, first+2*i))
+		v := int(binary.NativeEndian.Uint16(ptrs[i : i+2]))
 		if v < below {
 			v += sz
 		}
-		format.Put16(p, first+2*j, uint16(v))
-		j++
+		binary.NativeEndian.PutUint16(ptrs[j:j+2], uint16(v))
+		j += 2
 	}
 	base := pUpper(l, p)
 	if base > nodeOfs || nodeOfs+sz > len(p) {

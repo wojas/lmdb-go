@@ -60,12 +60,15 @@ func NewPage(b []byte, l *Layout) (Page, bool) {
 // MakePage wraps bytes without the length check of NewPage.
 func MakePage(b []byte, l *Layout) Page { return Page{b, l} }
 
+// hdr16 reads a field of the last 8 bytes of the header; 0 if the page
+// is too short. off >= 0 always (PageHdr >= 16); the check lets the
+// compiler prove the read in range.
 func (p Page) hdr16(field int) uint16 {
 	off := p.L.PageHdr - 8 + field
-	if off+2 > len(p.B) {
+	if off < 0 || off > len(p.B)-2 {
 		return 0
 	}
-	return ne.Uint16(p.B[off:])
+	return ne.Uint16(p.B[off : off+2])
 }
 
 // Pgno is mp_pgno (the first 8 bytes in both formats).
@@ -162,7 +165,7 @@ func (p Page) NodeOffset(i int) (int, bool) {
 // pointer leads outside the page.
 func (p Page) Node(i int) (Node, bool) {
 	off, ok := p.NodeOffset(i)
-	if !ok || off > len(p.B)-NodeSize {
+	if !ok || off < 0 || off > len(p.B)-NodeSize { // off >= 0 always
 		return Node{}, false
 	}
 	return Node{p.B[off:], p.L}, true
