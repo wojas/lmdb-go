@@ -87,17 +87,19 @@ var expected = map[string]expectation{
 	"ro-abort/Close":             same("ok"),
 	"ro-copy-closed/Get":         undefined("err mdb_cursor_get: EINVAL; other cursor: ok c=vc"),
 
-	"ro-reset/Get-First":    same("err mdb_cursor_get: MDB_BAD_TXN"),
-	"ro-reset/Count":        same("err mdb_cursor_count: MDB_BAD_TXN"),
-	"ro-reset/Count-nodup":  same("err mdb_cursor_count: MDB_INCOMPATIBLE"),
-	"ro-reset/Put":          same("err mdb_cursor_put: EACCES"),
-	"ro-reset/Del":          same("err mdb_cursor_del: EACCES"),
-	"ro-reset/Cursor-Renew": same("err mdb_cursor_renew: EINVAL"),
-	"ro-reset/Renew-other":  same("ok a=va"),
-	"ro-reset/Close":        same("ok"),
-	// After Reset and Renew a cursor that was not renewed starts over
-	// unpositioned; v1 kept its pages of the old snapshot.
-	"ro-reset-renew/Get-Next":              deviates("ok b=vb", "ok a=va"),
+	// A reset detaches the cursors, as in rlmdb's C API (rlmdb 9f032fc1):
+	// EINVAL until Cursor.Renew, also after Txn.Renew. v1, as C, returns
+	// MDB_BAD_TXN (EACCES for writes) and after Txn.Renew goes on from
+	// its pages of the old snapshot.
+	"ro-reset/Get-First":                   deviates("err mdb_cursor_get: MDB_BAD_TXN", "err mdb_cursor_get: EINVAL"),
+	"ro-reset/Count":                       deviates("err mdb_cursor_count: MDB_BAD_TXN", "err mdb_cursor_count: EINVAL"),
+	"ro-reset/Count-nodup":                 deviates("err mdb_cursor_count: MDB_INCOMPATIBLE", "err mdb_cursor_count: EINVAL"),
+	"ro-reset/Put":                         deviates("err mdb_cursor_put: EACCES", "err mdb_cursor_put: EINVAL"),
+	"ro-reset/Del":                         deviates("err mdb_cursor_del: EACCES", "err mdb_cursor_del: EINVAL"),
+	"ro-reset/Cursor-Renew":                same("err mdb_cursor_renew: EINVAL"),
+	"ro-reset/Renew-other":                 same("ok a=va"),
+	"ro-reset/Close":                       same("ok"),
+	"ro-reset-renew/Get-Next":              deviates("ok b=vb", "err mdb_cursor_get: EINVAL"),
 	"ro-reset-renew/Get-Current":           deviates("ok a=va", "err mdb_cursor_get: EINVAL"),
 	"ro-reset-renew/Cursor-Renew-Get-Next": same("ok a=va"),
 	"ro-renew-active/Get-Next":             same("err mdb_txn_renew: EINVAL; ok b=vb"),
