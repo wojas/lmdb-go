@@ -34,6 +34,12 @@ messages) until that is established.
   * `AGENTS.md`: rlmdb's rules. Its sections 1 (binary compatibility),
     2 (do not port C bugs, track them) and 8 (C is the oracle) apply here
     unchanged; translate "Rust" to "Go".
+* **Behaviour is rlmdb's (owner's rule).** Where the port can behave like
+  rlmdb (its C API, which lmdb-go binds, and its engine), it does, unless
+  there is a good reason not to; lmdb-go v1 doing it otherwise is not
+  one by itself. If the port should behave differently, first make the
+  case for changing rlmdb to the owner. Record every remaining difference
+  from rlmdb, with its reason, in `lmdb/DEVIATIONS.md`.
 * **The feature set is rlmdb's**: both data formats (LMDB 0.9 and 1.0),
   everything rlmdb implements, nothing rlmdb lacks (no `MDB_WRITEMAP`
   unless rlmdb has it; accept and ignore the flags rlmdb ignores).

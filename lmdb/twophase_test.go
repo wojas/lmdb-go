@@ -184,13 +184,21 @@ func TestPrepareBlocks(t *testing.T) {
 	_, bad["Stat"] = txn.Stat(1)
 	_, bad["OpenDBI"] = txn.OpenDBI("other", Create)
 	bad["Drop"] = txn.Drop(db, false)
-	_, _, bad["cursor Get"] = cur.Get(nil, nil, Next)
-	bad["cursor Put"] = cur.Put([]byte("x"), []byte("y"), 0)
 	_, bad["BeginTxn child"] = env.BeginTxn(txn, 0)
 	for op, err := range bad {
 		if !isErrno(err, BadTxn) {
 			t.Errorf("%s after Prepare: %v, want MDB_BAD_TXN", op, err)
 		}
+	}
+	// The cursors are detached: EINVAL, as in rlmdb's C API.
+	if _, _, err := cur.Get(nil, nil, Next); !IsErrnoSys(err, syscall.EINVAL) {
+		t.Errorf("cursor Get after Prepare: %v, want EINVAL", err)
+	}
+	if err := cur.Put([]byte("x"), []byte("y"), 0); !IsErrnoSys(err, syscall.EINVAL) {
+		t.Errorf("cursor Put after Prepare: %v, want EINVAL", err)
+	}
+	if cur.Txn() != nil {
+		t.Error("Cursor.Txn after Prepare is not nil")
 	}
 	cur.Close()
 	must(t, txn.Commit())

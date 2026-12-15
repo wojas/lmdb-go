@@ -87,7 +87,7 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
     environment); a failed meta page write puts the old page back whole
     (row 64); a read-only environment gets `EACCES` (C goes `MDB_PANIC`);
   * cursors of a prepared transaction are detached, not freed: their
-    operations fail with `BadTxn`, `Close` works.
+    operations fail with `EINVAL` (rlmdb's C API), `Close` works.
 * Incremental backups, LMDB 1.0's `mdb_env_incr_dump`, `mdb_env_incr_dumpfd`
   and `mdb_env_incr_loadfd` (rlmdb's `Environment::incr_dump`,
   `incr_dump_to_path` and `incr_load`), for LMDB 1.0 environments, in the
@@ -342,16 +342,17 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   that may be unmapped) and is garbage once unreachable. v1 freed a read
   cursor that was not closed in a finalizer. Close the cursors that a
   long-running read transaction opens.
-* **Cursors of a renewed transaction.** After `Txn.Reset` and `Txn.Renew`,
-  a cursor that was not renewed with `Cursor.Renew` starts over
-  unpositioned in the new snapshot (rlmdb's C API until rlmdb `9f032fc1`).
-  In C it keeps pointers into the old snapshot's pages. rlmdb's C API now
-  returns `EINVAL` for such a cursor, and also before `Txn.Renew` (where
-  C, v1 and this package return `BadTxn`), to end a data race between
-  renewing such a cursor onto another transaction and the old
-  transaction's next uses on another thread; here `Cursor.Renew` of a
-  cursor that the reset detached does not touch the old transaction, so
-  the race does not arise and v1's results are kept.
+* **Cursors of a reset transaction.** `Txn.Reset` detaches the
+  transaction's cursors, as rlmdb's C API does (rlmdb `9f032fc1`): every
+  operation of such a cursor but `Renew` and `Close` returns `EINVAL`,
+  also after `Txn.Renew`, until `Cursor.Renew`, after which it starts
+  unpositioned; `Cursor.Txn` returns nil meanwhile (and once the cursor's
+  transaction has ended), `Cursor.DBI` the database handle. C and v1
+  return `BadTxn` (`EACCES` for writes) before `Txn.Renew` and, after it,
+  go on from pages of the old snapshot; `mdb_cursor_txn` keeps returning
+  the transaction. rlmdb's reason is a data race between renewing such a
+  cursor onto another transaction and the old transaction's next uses on
+  another thread.
 * **`Txn.ID`** is 0 while a read transaction is reset and after it ended
   (the engine's `mdb_txn_id`, as rlmdb). C keeps the old snapshot's id in
   a reset transaction, and v1 returned that (or its cached copy).
@@ -417,6 +418,15 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
     the failed unlock, and every later writer of any process waits for
     ever. `Abort` reports nothing, as C: it aborts, and the mutex stays as
     after `Commit` (rlmdb's C API ends the process there).
+  * `Rollback`, a plain `Copy` (`CopyFD`, and `CopyFlag` and
+    `CopyFDFlag` without `CopyCompact`) and `IncrDump` (`IncrDumpFD`),
+    which take the writer lock, return `EDEADLK` on a thread that has a
+    write transaction of the same `Env` open, as `BeginTxn` does there.
+    C and rlmdb wait for ever (C 1.0's `mdb_env_rollback` with
+    `MDB_NOLOCK` takes no lock and rolls back the snapshot the open
+    transaction is built on); the change is proposed to rlmdb.
+    `IncrLoadFD` returns `EBUSY` while a write transaction of the `Env`
+    is open, on any thread, and the compacting copy takes no writer lock.
   * Where rlmdb's C API returns `EDEADLK` to the thread that began such a
     transaction, for its next write transaction, this package does not:
     Go cannot tell that thread from a later one with the same id (Linux,
@@ -432,6 +442,10 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   Semaphores (macOS, iOS, the other BSDs) belong to no thread: another
   thread may end a write transaction there, and on Android, whose mutex is
   not robust and which any thread unlocks, and with `NoLock`, as in C.
+  Go cannot unpin a goroutine from another one, so the goroutine that
+  began such a transaction stays pinned to its thread until it exits (its
+  thread then ends with it), and the pins of the goroutine that ended it
+  stay as they were.
 * **`ReaderList`.** `fn` gets one line per call, as C's message function.
   `fn == nil` is `EINVAL` (v1: an `OpError` holding errno -1). Before
   `Open` and with `NoLock` the text is `(no reader locks)` (C's output

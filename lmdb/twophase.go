@@ -18,8 +18,9 @@ import (
 // is committed and nothing is lost.
 //
 // After Prepare only Commit (the second phase: it writes the meta page),
-// Abort and ID may be used.  Every other method, also of the transaction's
-// cursors, fails with BadTxn, a second Prepare with TxnPending.  The
+// Abort and ID may be used.  Every other method fails with BadTxn, a
+// second Prepare with TxnPending, and the transaction's cursors with
+// EINVAL (as rlmdb's C API; Close works).  The
 // transaction keeps the writer lock until it ends, so every other writer,
 // in this process and in other processes, waits meanwhile; read
 // transactions are not blocked.  As for any write transaction, Prepare,
@@ -110,9 +111,12 @@ func (txn *Txn) Prepare() error {
 // BadDBI.
 //
 // Rollback takes the writer lock for its duration, so it waits while a
-// write transaction of this or another process is open.  It must not be
-// called on a goroutine that has a write transaction open: that deadlocks,
-// as a second write transaction would.  It returns EACCES for a read-only
+// write transaction of this or another process is open.  On a goroutine
+// that has a write transaction of env open it returns EDEADLK, as a
+// second write transaction does, instead of waiting for itself (C and
+// rlmdb wait for ever; without a lock file on OpenBSD, illumos and
+// Solaris, where threads have no ids to compare, so does this package).
+// It returns EACCES for a read-only
 // environment.  If the meta page cannot be written, the old one is put back
 // and every later transaction fails with Panic, as after a failed commit.
 //

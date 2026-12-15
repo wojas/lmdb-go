@@ -283,13 +283,11 @@ func (c *Cursor) attach() {
 }
 
 // ready checks that c can run the operation op (a C function name for
-// errors): it is open and its transaction can run operations (see
-// Txn.invalid).  If the transaction was reset and renewed since c was
-// positioned, c starts over unpositioned in the new snapshot (rlmdb's C
-// API; C would keep pointers into pages of the old snapshot).  The
-// common case costs one comparison more than Txn.invalid: tok is _c's
-// Owner only while c is open and attached (its transaction has neither
-// ended nor been reset since c was opened or renewed).
+// errors): it is open and attached to a transaction that can run
+// operations (see Txn.invalid).  The common case costs one comparison
+// more than Txn.invalid: tok is _c's Owner only while c is open and
+// attached (its transaction has neither ended nor been reset since c was
+// opened or renewed).
 func (c *Cursor) ready(op string) error {
 	if c._c != nil && c._c.Owner() == c.tok && !c.txn.invalid() {
 		return nil
@@ -297,28 +295,14 @@ func (c *Cursor) ready(op string) error {
 	return c.notReady(op)
 }
 
-// notReady is ready for a cursor that is closed, a stale copy, or
-// detached (Txn.cursors).  A detached cursor of a transaction that was
-// reset runs the operation, which fails as in C, with MDB_BAD_TXN or, for
-// writes, EACCES (or MDB_INCOMPATIBLE for Count on a database without
-// DupSort): the engine's cursor checks its transaction before it looks at
-// a page.  After Renew it starts over unpositioned.
+// notReady is ready's error for a cursor that is closed, a stale copy, or
+// detached (Txn.cursors): EINVAL.  A cursor of a read transaction that was
+// reset stays detached, also after Txn.Renew, until Cursor.Renew, as in
+// rlmdb's C API (rlmdb 9f032fc1).  C returns MDB_BAD_TXN (EACCES for
+// writes) before mdb_txn_renew and goes on from the old snapshot's pages
+// after it.
 func (c *Cursor) notReady(op string) error {
-	if !c.valid() || c.txn.invalid() {
-		return errInvalid(op)
-	}
-	t := c.txn._txn
-	if t.IsReset() {
-		return nil
-	}
-	if err := t.OpenCursorInto(c._c, c._c.DBI()); err != nil {
-		return operr(op, err)
-	}
-	c.tok = c._c.Owner()
-	if !c.txn.cursors.Has(c._c) {
-		c.txn.cursors.Add(c._c)
-	}
-	return nil
+	return errInvalid(op)
 }
 
 // multipleOfOne completes MDB_GET_MULTIPLE: on a key with a single value

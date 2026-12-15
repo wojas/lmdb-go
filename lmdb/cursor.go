@@ -167,6 +167,12 @@ func (c *Cursor) Close() {
 
 // Txn returns the cursor's transaction.
 func (c *Cursor) Txn() *Txn {
+	// nil once the cursor is closed, and while its transaction's end or
+	// reset has detached it (until Renew), as mdb_cursor_txn in rlmdb's C
+	// API (rlmdb 9f032fc1); C returns the transaction.
+	if c._c == nil || c._c.Owner() != c.tok || c.txn.ended() {
+		return nil
+	}
 	return c.txn
 }
 

@@ -223,10 +223,13 @@ func TestCursor_staleCopy(t *testing.T) {
 	wstale.Close()
 }
 
-// After Reset and before Renew, a transaction and its cursors fail as in
-// C (and lmdb-go v1): EINVAL for the functions that check the database
-// handle first, MDB_BAD_TXN or EACCES for cursor operations; the cursors
-// hold no pages. After Renew a cursor starts over unpositioned.
+// After Reset and before Renew, a transaction fails as in C (and lmdb-go
+// v1): EINVAL for the functions that check the database handle first,
+// MDB_BAD_TXN for the others. The reset detaches its cursors, as in
+// rlmdb's C API (rlmdb 9f032fc1): they hold no pages, their operations
+// return EINVAL (C: MDB_BAD_TXN, EACCES for writes) and Txn returns nil,
+// also after Txn.Renew (where C goes on from the old snapshot's pages),
+// until Cursor.Renew.
 func TestCursor_reset(t *testing.T) {
 	for _, f := range []Format{V09, V10} {
 		t.Run(f.String(), func(t *testing.T) {
@@ -245,14 +248,24 @@ func TestCursor_reset(t *testing.T) {
 			checkNoPages(t, "main cursor", c)
 			checkNoPages(t, "dup cursor", d)
 
-			_, _, err = c.Get(nil, nil, Next)
-			wantErrno(t, "Cursor.Get", err, BadTxn)
-			_, err = d.Count()
-			wantErrno(t, "Cursor.Count (DupSort)", err, BadTxn)
-			_, err = c.Count()
-			wantErrno(t, "Cursor.Count", err, Incompatible)
-			wantSys(t, "Cursor.Put", c.Put([]byte("x"), []byte("y"), 0), syscall.EACCES)
-			wantSys(t, "Cursor.Del", c.Del(0), syscall.EACCES)
+			checkDetached := func(when string) {
+				t.Helper()
+				_, _, err := c.Get(nil, nil, Next)
+				wantEINVAL(t, when+": Cursor.Get", err)
+				_, err = d.Count()
+				wantEINVAL(t, when+": Cursor.Count (DupSort)", err)
+				_, err = c.Count()
+				wantEINVAL(t, when+": Cursor.Count", err)
+				wantEINVAL(t, when+": Cursor.Put", c.Put([]byte("x"), []byte("y"), 0))
+				wantEINVAL(t, when+": Cursor.Del", c.Del(0))
+				if c.Txn() != nil || d.Txn() != nil {
+					t.Errorf("%s: Cursor.Txn is not nil", when)
+				}
+				if c.DBI() != db || d.DBI() != dup {
+					t.Errorf("%s: Cursor.DBI %d %d, want %d %d", when, c.DBI(), d.DBI(), db, dup)
+				}
+			}
+			checkDetached("after Reset")
 			wantEINVAL(t, "Cursor.Renew", d.Renew(txn))
 			for _, op := range txnOps(db, dup) {
 				err := op.op(txn)
@@ -268,10 +281,15 @@ func TestCursor_reset(t *testing.T) {
 			}
 
 			check(t, txn.Renew())
+			checkDetached("after Txn.Renew")
+			check(t, c.Renew(txn))
+			if c.Txn() != txn {
+				t.Error("Cursor.Txn after Cursor.Renew is not the transaction")
+			}
 			k, _, err := c.Get(nil, nil, Next)
 			if err != nil || !strings.HasPrefix(string(k), "dup") {
 				// 1.0 stores the name with its NUL.
-				t.Errorf("Next after Renew: %q %v (want the first key, \"dup\")", k, err)
+				t.Errorf("Next after Cursor.Renew: %q %v (want the first key, \"dup\")", k, err)
 			}
 			check(t, d.Renew(txn))
 			k, v, err := d.Get(nil, nil, Last)

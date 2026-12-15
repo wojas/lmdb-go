@@ -157,8 +157,9 @@ func TestCursor_FirstDup_rawRead(t *testing.T) {
 	}
 }
 
-// A cursor of a reset and renewed transaction starts over unpositioned
-// unless renewed (C keeps pointers into the old snapshot).
+// A cursor of a reset and renewed transaction returns EINVAL until
+// Cursor.Renew, and starts over unpositioned then (rlmdb's C API; C keeps
+// pointers into the old snapshot).
 func TestCursor_txnRenewed(t *testing.T) {
 	env := setup(t)
 	defer clean(env, t)
@@ -192,11 +193,18 @@ func TestCursor_txnRenewed(t *testing.T) {
 	if err := txn.Renew(); err != nil {
 		t.Fatal(err)
 	}
+	// Detached by the reset until Cursor.Renew, as in rlmdb's C API.
+	if _, _, err := cur.Get(nil, nil, Next); !IsErrnoSys(err, syscall.EINVAL) {
+		t.Errorf("Next on a cursor of the renewed transaction: %v (want EINVAL)", err)
+	}
+	if err := cur.Renew(txn); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := cur.Get(nil, nil, GetCurrent); !IsErrnoSys(err, syscall.EINVAL) {
-		t.Errorf("GetCurrent on a restarted cursor: %v (want EINVAL: unpositioned)", err)
+		t.Errorf("GetCurrent on a renewed cursor: %v (want EINVAL: unpositioned)", err)
 	}
 	if k, _, err := cur.Get(nil, nil, Next); err != nil || string(k) != "a" {
-		t.Errorf("Next on a restarted cursor: %q %v", k, err)
+		t.Errorf("Next on a renewed cursor: %q %v", k, err)
 	}
 }
 
