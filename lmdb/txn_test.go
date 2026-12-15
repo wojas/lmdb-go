@@ -1471,7 +1471,7 @@ func TestTxn_Drop_mainV10(t *testing.T) {
 	defer env.Close()
 	mustOK(t, env.SetFormat(V10))
 	mustOK(t, env.SetMaxDBs(4))
-	mustOK(t, env.Open(t.TempDir(), 0, 0644))
+	mustOK(t, env.Open(t.TempDir(), testFlags(0), 0644))
 	var named DBI
 	mustOK(t, env.Update(func(txn *Txn) (err error) {
 		if named, err = txn.OpenDBI("n", Create); err != nil {
