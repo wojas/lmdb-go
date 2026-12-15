@@ -7,6 +7,7 @@ package lmdb
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -223,5 +224,54 @@ func TestEnv_BeginTxn_parentOfOtherEnv(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Rollback, a plain copy and an incremental dump, which take the writer
+// lock, return EDEADLK on a thread with a write transaction of the
+// environment open, as BeginTxn does there; C and rlmdb wait for ever.
+// The compacting copy takes no writer lock and works.
+func TestEnv_writerLockOnWriterThread(t *testing.T) {
+	if _, ok := sys.ThreadID(); !ok {
+		t.Skip("no thread id on " + runtime.GOOS)
+	}
+	for _, flags := range []uint{0, NoLock} {
+		env, err := NewEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustOK(t, env.SetFormat(V10))
+		mustOK(t, env.Open(t.TempDir(), testFlags(flags), 0644))
+		for i := 0; i < 2; i++ {
+			mustOK(t, env.Update(func(txn *Txn) error {
+				db, err := txn.OpenRoot(0)
+				if err != nil {
+					return err
+				}
+				return txn.Put(db, []byte("k"), []byte{byte(i)}, 0)
+			}))
+		}
+		info, err := env.Info()
+		mustOK(t, err)
+		err = env.Update(func(*Txn) error {
+			if err := env.Rollback(uintptr(info.LastTxnID)); !IsErrnoSys(err, syscall.EDEADLK) {
+				t.Errorf("flags %#x: Rollback: %v, want EDEADLK", flags, err)
+			}
+			if err := env.Copy(t.TempDir()); !IsErrnoSys(err, syscall.EDEADLK) {
+				t.Errorf("flags %#x: Copy: %v, want EDEADLK", flags, err)
+			}
+			if err := env.IncrDump(filepath.Join(t.TempDir(), "dump"), 0); !IsErrnoSys(err, syscall.EDEADLK) {
+				t.Errorf("flags %#x: IncrDump: %v, want EDEADLK", flags, err)
+			}
+			if err := env.CopyFlag(t.TempDir(), CopyCompact); err != nil {
+				t.Errorf("flags %#x: compacting copy: %v", flags, err)
+			}
+			return nil
+		})
+		mustOK(t, err)
+		// Outside the transaction they work.
+		mustOK(t, env.Copy(t.TempDir()))
+		mustOK(t, env.Rollback(uintptr(info.LastTxnID)))
+		mustOK(t, env.Close())
 	}
 }

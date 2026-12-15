@@ -367,8 +367,7 @@ func (t *Txn) end(keep bool) error {
 		// the lock region.
 		m := t.dmap
 		t.dmap = nil
-		err := e.lock.UnlockWriter()
-		e.unpinWriter(err)
+		err := t.unlockWriter()
 		e.writerMu.Unlock()
 		if testHookWriterUnlocked != nil {
 			testHookWriterUnlocked(e)

@@ -19,6 +19,11 @@
 //     Prepare on another thread fails and leaves the transaction open.
 //     Abort cannot fail: it aborts, and the lock stays as after Commit.
 //
+// Beyond rlmdb, and beyond C, which wait for ever there too: Rollback, a
+// plain copy and an incremental dump take the writer lock, and on the
+// thread of an open write transaction of the same handle they return
+// EDEADLK instead (writerOnThisThread).
+//
 // beginWrite pins the goroutine to its thread (runtime.LockOSThread) for
 // the transaction, also under NoLock, whose in-memory writer lock
 // belongs to no thread: while the transaction is open its thread runs no
@@ -27,8 +32,14 @@
 // ThreadToken: pthread_self through cgo, about 20 ns), without one the
 // kernel's (sys.ThreadID: gettid and the like, about 140 ns on Linux in a
 // VM, 100 ns on macOS); currentThread picks. The pin is released when the
-// transaction ends (unpinWriter). Without a lock file on OpenBSD, illumos
+// transaction ends (unlockWriter). Without a lock file on OpenBSD, illumos
 // and Solaris there is no name to read, and the checks are off.
+//
+// Where the writer lock belongs to no thread, another goroutine may end the
+// transaction. Go cannot unpin a goroutine from another one: the goroutine
+// that began the transaction then stays pinned (its thread ends when it
+// exits), and the pins of the goroutine that ended it are left as they
+// were.
 
 package engine
 
@@ -67,11 +78,33 @@ func (e *Env) pinWriter() (uint64, error) {
 // began the top-level write transaction t, where that matters: the
 // writer lock belongs to the thread that took it.
 func (t *Txn) onOtherThread() bool {
-	if !t.env.writerThreadOwned || t.w.thread == 0 {
+	return t.env.writerThreadOwned && t.endsOnOtherThread()
+}
+
+// endsOnOtherThread reports whether the calling thread is known not to be
+// the one that began the top-level write transaction t (false where the
+// threads have no names).
+func (t *Txn) endsOnOtherThread() bool {
+	if t.w.thread == 0 {
 		return false
 	}
 	tid, ok := t.env.currentThread()
 	return ok && tid != t.w.thread
+}
+
+// writerOnThisThread reports whether the calling thread has this handle's
+// top-level write transaction open. An operation that waits for the
+// writer lock would then wait for itself, so it returns EDEADLK instead.
+// The writer's goroutine is pinned to its thread, which therefore runs no
+// other goroutine: the answer is the same whether or not the caller is
+// pinned. No thread name is read while no write transaction is open.
+func (e *Env) writerOnThisThread() bool {
+	w := e.writerThread.Load()
+	if w == 0 {
+		return false
+	}
+	tid, ok := e.currentThread()
+	return ok && tid == w
 }
 
 // currentThread names the calling OS thread (0, false if it cannot): see
@@ -84,18 +117,35 @@ func (e *Env) currentThread() (uint64, bool) {
 	return sys.ThreadID()
 }
 
-// unpinWriter is the end of pinWriter's pin, for a top-level write
-// transaction whose writer locks were just released (unlockErr: the lock
-// region's UnlockWriter): its record is cleared, and the goroutine
-// unpinned unless the unlock failed, which a lock that belongs to a thread
-// does on another thread (the beginning goroutine stays pinned then, and
-// its thread ends with it). Where the lock belongs to no thread an end on
-// another thread unpins that thread's goroutine instead, as
-// lockfile.Region's own pin does; no thread id is read here, which costs
-// about 100 ns on macOS.
-func (e *Env) unpinWriter(unlockErr error) {
+// unlockWriter releases the lock region's writer lock at the end of the
+// top-level write transaction t, and pinWriter's pin, and clears the
+// record of its thread. The pins are released only on the thread that
+// began t: a lock that belongs to a thread fails to unlock on another one
+// (and lockfile.Region keeps its pin then), and where the lock belongs to
+// no thread, an end on another thread leaves that goroutine's pins as they
+// were (lockfile.Region's unpin is matched by a pin here), while the
+// goroutine that began t stays pinned until it exits. Where threads have
+// no names an end is taken to be on the thread that began t.
+func (t *Txn) unlockWriter() error {
+	e := t.env
+	other := !e.writerThreadOwned && t.endsOnOtherThread()
+	if _, mem := e.lock.(*MemLock); other && !mem {
+		// lockfile.Region's UnlockWriter unpins the calling goroutine
+		// (the in-process lock of NoLock pins nothing).
+		runtime.LockOSThread()
+	}
+	err := e.lock.UnlockWriter()
 	e.writerThread.Store(0)
-	if unlockErr == nil {
+	unpin := err == nil && !other
+	if unpin {
 		runtime.UnlockOSThread()
 	}
+	if testHookWriterUnpin != nil {
+		testHookWriterUnpin(unpin)
+	}
+	return err
 }
+
+// testHookWriterUnpin, if set (tests only), is told whether unlockWriter
+// released the pins: Go has no way to ask whether a goroutine is pinned.
+var testHookWriterUnpin func(unpinned bool)

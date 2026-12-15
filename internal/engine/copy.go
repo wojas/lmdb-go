@@ -118,6 +118,11 @@ func (e *Env) CopyTo(w io.Writer, flags uint32) error {
 // meta pages into metas (two pages) while no commit can change them, so
 // that the snapshot is the newest of them. On error txn has ended.
 func (e *Env) beginWithMetaPages(txn *Txn, metas []byte) error {
+	if e.writerOnThisThread() {
+		// It would wait for the writer lock of this thread's own write
+		// transaction (thread.go; rlmdb and C wait for ever).
+		return syscall.EDEADLK
+	}
 	// Do the lock/unlock of the reader mutex before starting the write
 	// lock, so read txns do not block writers.
 	if err := e.BeginRead(txn); err != nil {

@@ -88,6 +88,11 @@ func (e *Env) Rollback(txnid uint64) error {
 	if e.isReadOnly() {
 		return syscall.EACCES
 	}
+	if e.writerOnThisThread() {
+		// It would wait for the writer lock of this thread's own write
+		// transaction (thread.go; rlmdb and C wait for ever).
+		return syscall.EDEADLK
+	}
 	pin, err := e.pin()
 	if err != nil {
 		return err

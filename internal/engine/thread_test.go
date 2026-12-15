@@ -8,6 +8,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"sync"
@@ -240,5 +241,68 @@ func TestCommitOnAnotherThreadWithoutThreadOwnedLock(t *testing.T) {
 			t.Fatalf("not committed: %v", got)
 		}
 		putKV(t, env, "k2", "v")
+	})
+}
+
+// Where the writer lock belongs to no thread, an end on another thread
+// leaves the pins of the goroutine that ends it as they were, and an end
+// on the thread that began the transaction releases them (unlockWriter).
+func TestEndOnAnotherThreadKeepsItsPins(t *testing.T) {
+	requireThreadID(t)
+	var unpinned []bool
+	testHookWriterUnpin = func(u bool) { unpinned = append(unpinned, u) }
+	defer func() { testHookWriterUnpin = nil }()
+	forFormats(t, func(t *testing.T, fm format.Format) {
+		env, _ := openTest(t, fm, Options{})
+		if env.writerThreadOwned {
+			t.Skip("the writer lock belongs to a thread here")
+		}
+		unpinned = unpinned[:0]
+		var w *Txn
+		onThread(func() { w = beginW(t, env) })
+		onThread(func() { must(t, w.Commit()) })
+		onThread(func() {
+			w = beginW(t, env)
+			must(t, w.Commit())
+		})
+		if fmt.Sprint(unpinned) != "[false true]" {
+			t.Fatalf("unpinned: %v, want [false true]", unpinned)
+		}
+	})
+}
+
+// Rollback and a plain copy, which take the writer lock, return EDEADLK on
+// the thread of an open write transaction of the handle instead of
+// waiting for themselves; other threads wait for it (thread.go).
+func TestWriterLockOnWriterThreadIsEDEADLK(t *testing.T) {
+	requireThreadID(t)
+	forFormats(t, func(t *testing.T, fm format.Format) {
+		env, _ := openTest(t, fm, Options{})
+		putKV(t, env, "k", "v")
+		onThread(func() {
+			w := beginW(t, env)
+			defer w.Abort()
+			if err := env.Rollback(w.txnid - 1); !errors.Is(err, syscall.EDEADLK) {
+				t.Errorf("Rollback: %v, want EDEADLK", err)
+			}
+			if err := env.CopyTo(io.Discard, 0); !errors.Is(err, syscall.EDEADLK) {
+				t.Errorf("CopyTo: %v, want EDEADLK", err)
+			}
+			if err := env.CopyTo(io.Discard, format.CopyCompact); err != nil {
+				t.Errorf("CopyTo compacting: %v", err)
+			}
+			// Another thread waits for the transaction to end.
+			done := make(chan error, 1)
+			go func() { done <- env.CopyTo(io.Discard, 0) }()
+			select {
+			case err := <-done:
+				t.Errorf("CopyTo on another thread did not wait: %v", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			w.Abort()
+			if err := <-done; err != nil {
+				t.Errorf("CopyTo on another thread: %v", err)
+			}
+		})
 	})
 }
