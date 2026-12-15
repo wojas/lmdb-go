@@ -2,7 +2,7 @@
 
 A catalog of what has been tried to make the port fast: what is in use,
 what was rejected and why, and what remains. The measurements behind each
-entry are in `tests/bench/RESULTS.md`, the commit named, or
+entry are in `RESULTS.md` (next to this file), the commit named, or
 `internal/engine/PORTING.md` ("Stage 3: performance"). Read this before
 performance work, and add to it afterwards: a technique that paid, one that
 did not, and one the owner rejected.
@@ -10,7 +10,7 @@ did not, and one the owner rejected.
 ## Rules (owner)
 
 * **Measure, interleaved.** A/B runs of two builds in one session
-  (`lmdb-bench -ab`, `tests/bench/README.md`), medians, units, and what a
+  (`lmdb-bench -ab`, `README.md` here), medians, units, and what a
   ratio means. Never state a cause of a speed difference that was not
   measured. Linux x86-64 matters most.
 * **No new `unsafe`** without the owner's approval, also for a measured

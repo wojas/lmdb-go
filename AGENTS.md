@@ -287,7 +287,7 @@ messages) until that is established.
 
 ## Benchmarks
 
-`PERFORMANCE.md` lists the performance techniques in use, those tried and
+`tests/bench/TECHNIQUES.md` lists the performance techniques in use, those tried and
 rejected (with why), and the owner's rules for such work. Read it before
 performance work, and add what you tried to it afterwards.
 
