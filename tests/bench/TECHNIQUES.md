@@ -59,6 +59,15 @@ the bounds checks per probe from 5 to 1. The page search alone became
 24-27% faster (7-16% on Apple silicon). End to end, gets went to 0.92-0.96
 and puts to 0.97-0.99.
 
+The same pattern in the node accessors of `internal/format/node.go`
+(`9ee1eda`): `KeyAndData` and `InlineData` read the node header at fixed
+offsets after one length check and slice the data once, and `DataSize`
+and `ChildPgno` read `mn_lo | mn_hi << 16` as one native 32-bit word
+(C swaps the two fields on big-endian hosts for exactly that; tested on
+s390x). Reads went to 0.94-0.97 end to end, scans on macOS to 0.90-0.95.
+And in `deleteNode`'s loop over the pointer array, sliced once (`76ad33c`):
+166 -> 110 ns per delete, within the noise end to end.
+
 ### 8-byte key prefixes as integers
 
 In the default (memcmp) order, the search compares the first 8 bytes of
@@ -129,6 +138,18 @@ references").
 
 **Copying a touched page whole** instead of zeroing its gap was 2-5%
 slower, and it would change the gap bytes written.
+
+**Header writes through the node slice in `insertNode`.** Bounds checks
+went from 24 to 16, and the function itself got about 9% faster, but puts
+were 0.99-1.01 end to end and sequential appends 1.01 in two runs, for a
+reason not measured. Kept aside on `t3/measured-bounds-checks-insertnode`.
+
+**Where the compiler cannot help without a clever construction:** the
+dirty list's binary search (neither `sort.Search` nor a plain loop drops
+its check; only a reslicing form would), and header reads at constant
+offsets (the compiler folds `PageHdr - 8 + field` and keeps one check per
+use). The hot spot after the page search in random gets is the first load
+of each child page's header, a cache miss, not a check.
 
 **Smaller items below the noise of a whole commit:**
 
