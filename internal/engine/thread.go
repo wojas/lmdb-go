@@ -22,10 +22,13 @@
 //     ever without a word: rlmdb's C API ends the process instead, and
 //     package lmdb panics (OnWrongThread), leaving the transaction open.
 //
-// Beyond rlmdb, and beyond C, which wait for ever there too: Rollback, a
-// plain copy and an incremental dump take the writer lock, and on the
-// thread of an open write transaction of the same handle they return
-// EDEADLK instead (writerOnThisThread).
+// Rollback, a plain copy and an incremental dump take the writer lock. On
+// the thread of an open write transaction of the same handle they return
+// EDEADLK, as rlmdb's C API does (rlmdb 8078a0cc; writerOnThisThread),
+// where C waits for ever with a lock file. On Windows with a lock file,
+// whose writer mutex its owner may lock again, C's copy and dump work, and
+// so do rlmdb's and the port's (writerHeldForSnapshot); Rollback is
+// refused there too.
 //
 // beginWrite pins the goroutine to its thread (runtime.LockOSThread) for
 // the transaction, also under NoLock, whose in-memory writer lock

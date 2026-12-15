@@ -113,9 +113,10 @@ func (txn *Txn) Prepare() error {
 // Rollback takes the writer lock for its duration, so it waits while a
 // write transaction of this or another process is open.  On a goroutine
 // that has a write transaction of env open it returns EDEADLK, as a
-// second write transaction does, instead of waiting for itself (C and
-// rlmdb wait for ever; without a lock file on OpenBSD, illumos and
-// Solaris, where threads have no ids to compare, so does this package).
+// second write transaction does, as rlmdb's C API (C waits for ever with
+// a lock file; with NoLock, or on Windows, it rolls back the snapshot the
+// open transaction builds on).  Without a lock file on OpenBSD, illumos
+// and Solaris, where threads have no ids to compare, it waits for ever.
 // It returns EACCES for a read-only
 // environment.  If the meta page cannot be written, the old one is put back
 // and every later transaction fails with Panic, as after a failed commit.

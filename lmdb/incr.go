@@ -23,8 +23,9 @@ package lmdb
 // The dump shows the snapshot current when it began; write transactions
 // may continue meanwhile.  It waits for an active write transaction first,
 // as Copy does; on a goroutine that has a write transaction of env open
-// it returns EDEADLK instead of waiting for itself, as Copy and Rollback
-// do.  While the environment has PrevSnapshot the dump is
+// it returns EDEADLK and creates no file, as a plain Copy and Rollback do
+// (rlmdb's C API), except on Windows with a lock file, where the dump and
+// the copy work, as in C.  While the environment has PrevSnapshot the dump is
 // one of the previous snapshot, without the latest commit's meta page and
 // pages, as a plain copy is then (C 1.0's holds them, cut off at the
 // previous snapshot's end).

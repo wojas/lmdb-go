@@ -3,12 +3,16 @@
 Status of the engine port (PLAN.md). rlmdb sources: `rlmdb/src/core/*.rs`
 and `format/*`.
 
-**Sync point: rlmdb `387a1543`** (its main with the reference documents
-rewritten: `KNOWN_C_BUGS.md` one section per row, `rlmdb-capi/DETAILS.md`
-one section per difference from C, `COMPATIBILITY.md` one per promise;
-"Sync with rlmdb `a790e921..387a1543`" below: nothing to port, one fix
-found by checking its corrections).
-The previous sync points were `a790e921` (its main with `MDB_WRITEMAP`
+**Sync point: rlmdb `1863dfd5`** (its main with `EDEADLK` for rollback,
+plain copy and incremental dump on the thread of an open write
+transaction, which this port proposed; "Sync with rlmdb
+`387a1543..1863dfd5`" below).
+The previous sync points were `387a1543` (its main with the reference
+documents rewritten: `KNOWN_C_BUGS.md` one section per row,
+`rlmdb-capi/DETAILS.md` one section per difference from C,
+`COMPATIBILITY.md` one per promise; "Sync with rlmdb
+`a790e921..387a1543`" below: nothing to port, one fix found by checking
+its corrections), `a790e921` (its main with `MDB_WRITEMAP`
 writing through a writable map, ledger rows 78 to 86, the lock-file
 check, the write-cursor steps and its C API's thread and parent checks;
 the three "Sync with rlmdb `bd52132..a790e921`" sections below say which
@@ -1137,6 +1141,13 @@ port cites ("Thread rule", "Transactions and threads") stay.
 | `158b41a8` | `rlmdb-capi/DETAILS.md`: one short section per difference from C | nothing to port |
 | `51039f3b` | `COMPATIBILITY.md`: one short section per promise, its tests listed | nothing to port |
 | `30ccdba4` | five statements corrected | one did not hold here, now fixed: `Txn.Drop` of the main DB of a 1.0 environment returned `DBIsBusy` only for handles the transaction had used, and dropped the named databases while a handle the transaction had not used was open in the environment (C 1.0 checks every handle open when the transaction began; `namedDBIOpen`, `TestTxn_Drop_mainV10`). The others hold: Solaris and illumos are among the systems whose writer lock belongs to a thread (`writerBelongsToThread`); a 1.0 file on Windows grows with the writes, also with `WriteMap` (`lmdb/DEVIATIONS.md`); the encryption and checksum functions and crypto modules have no API here; lmdb-go has no `mdb_txn_flags` |
+
+## Sync with rlmdb `387a1543..1863dfd5`
+
+| rlmdb | What | Here |
+|---|---|---|
+| `8078a0cc` | C API: `mdb_env_rollback`, the plain copies and `mdb_env_incr_dump`/`mdb_env_incr_dumpfd` return `EDEADLK` on the thread of an open write transaction of the handle, and create no file; on Windows with a lock file (a recursive mutex) the copy and the dump work as in C, the rollback is refused; the writer thread is forgotten only after the commit has released the lock (compare-and-swap) | the port's own change (`writerOnThisThread`, which this port proposed to rlmdb) now follows rlmdb's: `writerHeldForSnapshot` lets the copy and the dump run on Windows with a lock file, taking neither writer lock again, and the callers that create a file check before they create it (`TestEnv_writerLockOnWriterThread`). The record's lifetime: the port clears `writerThread` after the region's unlock (`unlockWriter`), under `writerMu`, so a later writer cannot record itself before the clear; and no program code runs during a commit here (lmdb-go has no comparison functions), so rlmdb's `cmp_begins_write_txn_during_commit` has no counterpart |
+| `047a16a0` | tests: per-run scratch directories, cleaned up | nothing to port (this port's tests use `t.TempDir`) |
 
 ## Open items
 

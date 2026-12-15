@@ -65,6 +65,12 @@ const maxCwalkNesting = 3
 // umask; on Windows CREATE_NEW, unshared and written through). No lock
 // file is created. flags may hold MDB_CP_COMPACT.
 func (e *Env) Copy(path string, flags uint32) error {
+	if flags&format.CopyCompact == 0 {
+		// A refused copy creates no file (rlmdb).
+		if _, err := e.writerHeldForSnapshot(); err != nil {
+			return err
+		}
+	}
 	target := path
 	if e.flags.Load()&format.NoSubdir == 0 {
 		target = filepath.Join(path, "data.mdb")
@@ -112,16 +118,37 @@ func (e *Env) CopyTo(w io.Writer, flags uint32) error {
 	return e.copyPlain(w)
 }
 
+// writerHeldForSnapshot decides what a plain copy or an incremental dump
+// does on the thread of an open write transaction of this handle, whose
+// writer locks it would wait for (rlmdb 8078a0cc): EDEADLK, except on
+// Windows with a lock file, where C's writer mutex lets its owner lock it
+// again, so C's copy and dump work there, and so do rlmdb's and these
+// (held: the goroutine holds the locks already and takes neither again).
+// The callers that create a file call it first, so that a refused call
+// creates none.
+func (e *Env) writerHeldForSnapshot() (held bool, err error) {
+	if !e.writerOnThisThread() {
+		return false, nil
+	}
+	if writerLockRecursive && e.lockFile {
+		return true, nil
+	}
+	return false, syscall.EDEADLK
+}
+
+// writerLockRecursive: the lock file's writer lock lets the thread that
+// holds it take it again (Windows' named mutexes).
+const writerLockRecursive = runtime.GOOS == "windows"
+
 // beginWithMetaPages is the start of mdb_env_copyfd0 and of LMDB 1.0's
 // mdb_env_incr_dumpfd (rlmdb's begin_with_meta_pages): it begins in txn
 // the read transaction that pins the snapshot to copy and reads the two
 // meta pages into metas (two pages) while no commit can change them, so
 // that the snapshot is the newest of them. On error txn has ended.
 func (e *Env) beginWithMetaPages(txn *Txn, metas []byte) error {
-	if e.writerOnThisThread() {
-		// It would wait for the writer lock of this thread's own write
-		// transaction (thread.go; rlmdb and C wait for ever).
-		return syscall.EDEADLK
+	held, err := e.writerHeldForSnapshot()
+	if err != nil {
+		return err
 	}
 	// Do the lock/unlock of the reader mutex before starting the write
 	// lock, so read txns do not block writers.
@@ -136,11 +163,14 @@ func (e *Env) beginWithMetaPages(txn *Txn, metas []byte) error {
 	// region's writer lock, which every NoLock handle of the file shares),
 	// or a commit could write pages past the snapshot's end, which the
 	// copy leaves out, and a meta page naming them (rlmdb locks its
-	// NO_LOCK writers out the same way).
+	// NO_LOCK writers out the same way). A goroutine whose own write
+	// transaction holds both (held) takes neither again.
 	runtime.LockOSThread()
-	e.writerMu.Lock()
-	// A reset transaction keeps its map.
-	err := e.lockWriter(txn.dmap)
+	if !held {
+		e.writerMu.Lock()
+		// A reset transaction keeps its map.
+		err = e.lockWriter(txn.dmap)
+	}
 	if err == nil {
 		if !e.lockFile {
 			// Commits of other processes: the transaction cannot adopt
@@ -157,11 +187,15 @@ func (e *Env) beginWithMetaPages(txn *Txn, metas []byte) error {
 		if err == nil {
 			err = readExactAt(e.dataFile, metas, 0)
 		}
-		if uerr := e.lock.UnlockWriter(); err == nil {
-			err = uerr
+		if !held {
+			if uerr := e.lock.UnlockWriter(); err == nil {
+				err = uerr
+			}
 		}
 	}
-	e.writerMu.Unlock()
+	if !held {
+		e.writerMu.Unlock()
+	}
 	runtime.UnlockOSThread()
 	if err != nil {
 		txn.Abort()

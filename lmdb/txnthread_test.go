@@ -229,8 +229,10 @@ func TestEnv_BeginTxn_parentOfOtherEnv(t *testing.T) {
 
 // Rollback, a plain copy and an incremental dump, which take the writer
 // lock, return EDEADLK on a thread with a write transaction of the
-// environment open, as BeginTxn does there; C and rlmdb wait for ever.
-// The compacting copy takes no writer lock and works.
+// environment open, as BeginTxn does there, and create no file (rlmdb
+// 8078a0cc). On Windows with a lock file, whose writer mutex its owner may
+// lock again, the copy and the dump work, as in C and rlmdb. The
+// compacting copy takes no writer lock and works.
 func TestEnv_writerLockOnWriterThread(t *testing.T) {
 	if _, ok := sys.ThreadID(); !ok {
 		t.Skip("no thread id on " + runtime.GOOS)
@@ -253,16 +255,30 @@ func TestEnv_writerLockOnWriterThread(t *testing.T) {
 		}
 		info, err := env.Info()
 		mustOK(t, err)
+		reentrant := runtime.GOOS == "windows" && testFlags(flags)&NoLock == 0
+		wantCopy := func(what string, err error, file string) {
+			t.Helper()
+			if reentrant {
+				if err != nil {
+					t.Errorf("flags %#x: %s: %v, want success (Windows' writer mutex)", flags, what, err)
+				}
+				return
+			}
+			if !IsErrnoSys(err, syscall.EDEADLK) {
+				t.Errorf("flags %#x: %s: %v, want EDEADLK", flags, what, err)
+			}
+			if _, err := os.Stat(file); !os.IsNotExist(err) {
+				t.Errorf("flags %#x: %s left %s: %v", flags, what, file, err)
+			}
+		}
 		err = env.Update(func(*Txn) error {
 			if err := env.Rollback(uintptr(info.LastTxnID)); !IsErrnoSys(err, syscall.EDEADLK) {
 				t.Errorf("flags %#x: Rollback: %v, want EDEADLK", flags, err)
 			}
-			if err := env.Copy(t.TempDir()); !IsErrnoSys(err, syscall.EDEADLK) {
-				t.Errorf("flags %#x: Copy: %v, want EDEADLK", flags, err)
-			}
-			if err := env.IncrDump(filepath.Join(t.TempDir(), "dump"), 0); !IsErrnoSys(err, syscall.EDEADLK) {
-				t.Errorf("flags %#x: IncrDump: %v, want EDEADLK", flags, err)
-			}
+			dir := t.TempDir()
+			wantCopy("Copy", env.Copy(dir), filepath.Join(dir, "data.mdb"))
+			dump := filepath.Join(t.TempDir(), "dump")
+			wantCopy("IncrDump", env.IncrDump(dump, 0), dump)
 			if err := env.CopyFlag(t.TempDir(), CopyCompact); err != nil {
 				t.Errorf("flags %#x: compacting copy: %v", flags, err)
 			}

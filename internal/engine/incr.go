@@ -135,6 +135,10 @@ func (e *Env) IncrDump(path string, txnid uint64) error {
 	if e.layout.Format != format.V10 {
 		return syscall.ENOTSUP
 	}
+	// A refused dump creates no file (rlmdb).
+	if _, err := e.writerHeldForSnapshot(); err != nil {
+		return err
+	}
 	f, err := sys.CreateCopyTarget(path)
 	if err != nil {
 		return sys.Errno(err)
@@ -171,8 +175,9 @@ func (e *Env) IncrDumpFD(fd uintptr, txnid uint64) error {
 // Writers may continue while the dump runs; it shows the snapshot current
 // when it began, which it pins with a read transaction (so a long dump
 // keeps freed pages from being reused, as any reader does). Before that it
-// waits for an active write transaction, as Copy does, so a goroutine must
-// not call it while it has a write transaction of the environment open.
+// waits for an active write transaction, as Copy does; on the thread of
+// one of this handle it returns EDEADLK (on Windows with a lock file it
+// works, as in C: copy.go, writerHeldForSnapshot).
 //
 // LMDB 1.0 environments only: ENOTSUP for an LMDB 0.9 one, whose pages do
 // not record the transaction that wrote them. A write to w that writes

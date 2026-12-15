@@ -426,10 +426,13 @@ differently from C is in `internal/engine/PORTING.md` and in rlmdb's
   * `Rollback`, a plain `Copy` (`CopyFD`, and `CopyFlag` and
     `CopyFDFlag` without `CopyCompact`) and `IncrDump` (`IncrDumpFD`),
     which take the writer lock, return `EDEADLK` on a thread that has a
-    write transaction of the same `Env` open, as `BeginTxn` does there.
-    C and rlmdb wait for ever (C 1.0's `mdb_env_rollback` with
-    `MDB_NOLOCK` takes no lock and rolls back the snapshot the open
-    transaction is built on); the change is proposed to rlmdb.
+    write transaction of the same `Env` open, as `BeginTxn` does there,
+    and create no file, as in rlmdb's C API (rlmdb `8078a0cc`). C waits
+    for ever with a lock file; with `MDB_NOLOCK` it copies and dumps, and
+    C 1.0's rollback undoes the snapshot the open transaction builds on.
+    On Windows with a lock file, whose writer mutex its owner may lock
+    again, C copies and dumps as with `MDB_NOLOCK`, and so do rlmdb and
+    this package there; `Rollback` is refused there too.
     `IncrLoadFD` returns `EBUSY` while a write transaction of the `Env`
     is open, on any thread, and the compacting copy takes no writer lock.
   * Where rlmdb's C API returns `EDEADLK` to the thread that began such a

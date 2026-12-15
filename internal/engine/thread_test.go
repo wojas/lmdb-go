@@ -273,7 +273,8 @@ func TestEndOnAnotherThreadKeepsItsPins(t *testing.T) {
 
 // Rollback and a plain copy, which take the writer lock, return EDEADLK on
 // the thread of an open write transaction of the handle instead of
-// waiting for themselves; other threads wait for it (thread.go).
+// waiting for themselves (the copy works where the lock file's writer
+// lock is recursive: Windows); other threads wait for it (thread.go).
 func TestWriterLockOnWriterThreadIsEDEADLK(t *testing.T) {
 	requireThreadID(t)
 	forFormats(t, func(t *testing.T, fm format.Format) {
@@ -285,7 +286,13 @@ func TestWriterLockOnWriterThreadIsEDEADLK(t *testing.T) {
 			if err := env.Rollback(w.txnid - 1); !errors.Is(err, syscall.EDEADLK) {
 				t.Errorf("Rollback: %v, want EDEADLK", err)
 			}
-			if err := env.CopyTo(io.Discard, 0); !errors.Is(err, syscall.EDEADLK) {
+			err := env.CopyTo(io.Discard, 0)
+			if writerLockRecursive && env.lockFile {
+				// Windows' writer mutex: its owner takes it again (C).
+				if err != nil {
+					t.Errorf("CopyTo: %v, want success", err)
+				}
+			} else if !errors.Is(err, syscall.EDEADLK) {
 				t.Errorf("CopyTo: %v, want EDEADLK", err)
 			}
 			if err := env.CopyTo(io.Discard, format.CopyCompact); err != nil {

@@ -90,7 +90,9 @@ func (e *Env) Rollback(txnid uint64) error {
 	}
 	if e.writerOnThisThread() {
 		// It would wait for the writer lock of this thread's own write
-		// transaction (thread.go; rlmdb and C wait for ever).
+		// transaction, or, where the lock lets its owner take it again,
+		// undo the snapshot that transaction builds on (thread.go; rlmdb
+		// 8078a0cc refuses it everywhere, also on Windows).
 		return syscall.EDEADLK
 	}
 	pin, err := e.pin()
