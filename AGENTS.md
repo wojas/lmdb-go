@@ -171,8 +171,10 @@ messages) until that is established.
    access. Crafted files must not crash the process (except the MVCC
    damage cases rlmdb documents).
 5. `unsafe` only where needed: the OS layer (mmap, the cgo lock calls,
-   shared memory atomics) and measured hot paths. Each use has a comment
-   saying why it is sound. Values returned to users are zero-copy slices
+   shared memory atomics) and measured hot paths. **Never add new
+   `unsafe` code without the owner's approval** (owner), also for a
+   measured speed-up: propose it with the numbers and wait. Each use has
+   a comment saying why it is sound. Values returned to users are zero-copy slices
    into the map, as in lmdb-go, with the same lifetime caveats.
 6. Commit only your own paths, staged explicitly (`git add <paths>`).
    Never `git commit -a`, `git add -A` or `git add .`. Never push; there
