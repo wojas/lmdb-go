@@ -287,6 +287,10 @@ messages) until that is established.
 
 ## Benchmarks
 
+`PERFORMANCE.md` lists the performance techniques in use, those tried and
+rejected (with why), and the owner's rules for such work. Read it before
+performance work, and add what you tried to it afterwards.
+
 The baseline is the pinned reference `tests/cgolmdb` (lmdb-go v1.9.4's
 Go code on C 0.9.36 plus ITS#10615, ITS#10642 and ITS#10643), including
 its cgo call overhead. Interleave A/B runs in one session (machines are noisy); never
