@@ -536,12 +536,12 @@ func (d *dirtyPages) add(l *format.Layout, pgno uint64, n int, init pageInit) (p
 			}
 			copyPage(l, page, init.src)
 		case initData:
-			at := l.PageHdr
-			if len(init.src) > n-at || sys.Overlap(page, init.src) {
+			hdr := l.PageHdr
+			if len(init.src) > n-hdr || sys.Overlap(page, init.src) {
 				return noSlot, nil, false
 			}
-			end := at + copy(page[at:], init.src)
-			clear(page[:at])
+			end := hdr + copy(page[hdr:], init.src)
+			clear(page[:hdr])
 			clear(page[end:])
 		case initInPlace:
 		}
