@@ -1144,12 +1144,19 @@ func (t *Txn) namedDBIOpen() bool {
 	r := &t.env.dbis
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	for i := format.CoreDBs; i < t.ndbs; i++ {
-		if st := t.dbe(i).state; st != 0 {
-			if st&dbValid != 0 {
-				return true
+	// The table is filled as handles are used (reach), so a handle this
+	// transaction has not looked at lies at or past t.ndbs: the
+	// environment's slots decide for those.
+	for i := format.CoreDBs; i < max(t.ndbs, len(r.slots)); i++ {
+		if i < t.ndbs {
+			if st := t.dbe(i).state; st != 0 {
+				if st&dbValid != 0 {
+					return true
+				}
+				continue
 			}
-		} else if i < len(r.slots) && r.slots[i].valid {
+		}
+		if i < len(r.slots) && r.slots[i].valid {
 			return true
 		}
 	}

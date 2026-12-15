@@ -3,12 +3,16 @@
 Status of the engine port (PLAN.md). rlmdb sources: `rlmdb/src/core/*.rs`
 and `format/*`.
 
-**Sync point: rlmdb `a790e921`** (its main with `MDB_WRITEMAP` writing
-through a writable map, ledger rows 78 to 86, the lock-file check, the
-write-cursor steps and its C API's thread and parent checks); the three
-"Sync with rlmdb `bd52132..a790e921`" sections below say which branch
-ported what.
-The previous sync points were `bd52132` (its main with LMDB 1.0's
+**Sync point: rlmdb `387a1543`** (its main with the reference documents
+rewritten: `KNOWN_C_BUGS.md` one section per row, `rlmdb-capi/DETAILS.md`
+one section per difference from C, `COMPATIBILITY.md` one per promise;
+"Sync with rlmdb `a790e921..387a1543`" below: nothing to port, one fix
+found by checking its corrections).
+The previous sync points were `a790e921` (its main with `MDB_WRITEMAP`
+writing through a writable map, ledger rows 78 to 86, the lock-file
+check, the write-cursor steps and its C API's thread and parent checks;
+the three "Sync with rlmdb `bd52132..a790e921`" sections below say which
+branch ported what), `bd52132` (its main with LMDB 1.0's
 two-phase commit, `MDB_PREVSNAPSHOT`, `MDB_WRITEMAP` with C's limits,
 incremental backups, the opt-in features with `split-freelist`, and the
 platforms Android, illumos and every Apple system; "Sync with rlmdb
@@ -1118,6 +1122,21 @@ the fence plus store that C (`mdb_env_write_meta`) and rlmdb
 (`store_meta_mapped`) use. The pages `WritablePage` hands out are slices
 whose capacity ends at the page, so an `append` cannot run into the next
 one.
+
+## Sync with rlmdb `a790e921..387a1543`: documents only
+
+Four commits, no source change (the C oracles build from the same code).
+Checking the corrected statements found a bug here (`30ccdba4` below).
+Row numbers of `KNOWN_C_BUGS.md` stay; its rows are now sections
+(`#row-nn` anchors). The section names of `rlmdb-capi/DETAILS.md` this
+port cites ("Thread rule", "Transactions and threads") stay.
+
+| rlmdb | What | Here |
+|---|---|---|
+| `12718d0d` | `KNOWN_C_BUGS.md`: an overview table and one section per row | nothing to port; citations by row number still hold |
+| `158b41a8` | `rlmdb-capi/DETAILS.md`: one short section per difference from C | nothing to port |
+| `51039f3b` | `COMPATIBILITY.md`: one short section per promise, its tests listed | nothing to port |
+| `30ccdba4` | five statements corrected | one did not hold here, now fixed: `Txn.Drop` of the main DB of a 1.0 environment returned `DBIsBusy` only for handles the transaction had used, and dropped the named databases while a handle the transaction had not used was open in the environment (C 1.0 checks every handle open when the transaction began; `namedDBIOpen`, `TestTxn_Drop_mainV10`). The others hold: Solaris and illumos are among the systems whose writer lock belongs to a thread (`writerBelongsToThread`); a 1.0 file on Windows grows with the writes, also with `WriteMap` (`lmdb/DEVIATIONS.md`); the encryption and checksum functions and crypto modules have no API here; lmdb-go has no `mdb_txn_flags` |
 
 ## Open items
 

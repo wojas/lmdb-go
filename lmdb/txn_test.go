@@ -1458,3 +1458,48 @@ func openDBI(env *Env, key string, flags uint) (DBI, error) {
 	}
 	return db, nil
 }
+
+// In an LMDB 1.0 environment, Drop of the main DB frees the named
+// databases, or returns DBIsBusy while a handle of one is open in the
+// environment, also one the transaction has not used (C 1.0's mdb_drop,
+// rlmdb-capi/DETAILS.md).
+func TestTxn_Drop_mainV10(t *testing.T) {
+	env, err := NewEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer env.Close()
+	mustOK(t, env.SetFormat(V10))
+	mustOK(t, env.SetMaxDBs(4))
+	mustOK(t, env.Open(t.TempDir(), 0, 0644))
+	var named DBI
+	mustOK(t, env.Update(func(txn *Txn) (err error) {
+		if named, err = txn.OpenDBI("n", Create); err != nil {
+			return err
+		}
+		return txn.Put(named, []byte("k"), []byte("v"), 0)
+	}))
+	dropMain := func(txn *Txn) error {
+		root, err := txn.OpenRoot(0)
+		if err != nil {
+			return err
+		}
+		return txn.Drop(root, false)
+	}
+	if err := env.Update(dropMain); !IsErrno(err, DBIsBusy) {
+		t.Fatalf("Drop of the main DB with a named handle open: %v, want DBIsBusy", err)
+	}
+	mustOK(t, env.View(func(txn *Txn) error {
+		_, err := txn.Get(named, []byte("k"))
+		return err
+	}))
+	env.CloseDBI(named)
+	mustOK(t, env.Update(dropMain))
+	err = env.View(func(txn *Txn) error {
+		_, err := txn.OpenDBI("n", 0)
+		return err
+	})
+	if !IsNotFound(err) {
+		t.Fatalf("the named database after the drop: %v, want NotFound", err)
+	}
+}
