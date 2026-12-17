@@ -11,7 +11,49 @@ port as a drop-in `replace` of lmdb-go v1); the package stays
 `lmdb`. Do not call the project "pure Go" anywhere (names, docs, commit
 messages) until that is established.
 
-`PLAN.md` holds the architecture and the stages. This file holds the rules.
+This file holds the rules. `internal/engine/PORTING.md` says which rlmdb
+commit the port is at, how it maps to rlmdb, and what was tested on each
+platform.
+
+## Package layout
+
+* `internal/format`: pages, nodes, meta pages and database records of both
+  formats, constants, comparators, ID lists. From rlmdb's `format/`
+  (without the lock file), `consts.rs`, `flags.rs`, `cmp.rs`, `idl.rs`.
+* `internal/lockfile`: the lock file. Its layouts per platform, how it is
+  opened, the record locks, the reader table, and the locks shared with C.
+  From rlmdb's `format/lockfile.rs`, `os/shared_lock.rs`, `core/reader.rs`
+  and the lock-file parts of `os/unix.rs` and `os/windows.rs`.
+* `internal/sys`: the memory map, file I/O, syncs, page size. From
+  rlmdb's `os/`.
+* `internal/engine`: environments, transactions, cursors, the B-tree, the
+  free list, commits and copies. From rlmdb's `core/`. It uses the lock
+  file only through the interface `LockRegion` (`lockregion.go`).
+* `lmdb`: the public API of lmdb-go, on top of `internal/engine`. It
+  behaves as rlmdb's C API (`rlmdb-capi`).
+* `lmdbscan`, `exp/lmdbsync`, `cmd/`, `exp/cmd/`: from lmdb-go.
+* `tests/`: a nested module that may use cgo. Everything that compares
+  with C: `tests/engine` (file contents), `tests/lockfile` (C and Go
+  processes on one environment), `tests/misuse` (handles used after they
+  ended, next to lmdb-go v1), `tests/bench` (benchmarks), `tests/gopeer`
+  (the Go peer for rlmdb's interop tests) and `tests/cgolmdb` (the pinned
+  copy of lmdb-go).
+
+Names follow rlmdb's concepts in Go style (`numKeys`, `childPgno`), with
+the C name in the doc comment.
+
+## Following rlmdb
+
+* New features and improvements land in rlmdb first and are then ported
+  here.
+* rlmdb sets the behaviour, not the structure of the code. Stay close to
+  its structure where that costs nothing, since it makes porting easier.
+  Write idiomatic Go where Go is better served, and note larger
+  differences in `internal/engine/PORTING.md`.
+* `internal/engine/PORTING.md` records the rlmdb commit the port is synced
+  to. For each sync it lists the commits that were ported, skipped (with
+  the reason) or replaced by a Go solution.
+* Report bugs found here that rlmdb also has to the rlmdb side.
 
 ## Sources of truth
 
@@ -253,7 +295,7 @@ messages) until that is established.
 * Android, illumos, Solaris and iOS are compile-checked only (owner):
   `go vet ./...` without cgo for `android/arm64`, `illumos/amd64` and
   `solaris/amd64`, and with cgo against Xcode's iOS SDKs for `ios/arm64`
-  and `ios/amd64` (PLAN.md "Android, illumos, Solaris, iOS"). Run them
+  and `ios/amd64` (`internal/engine/PORTING.md`, "Platforms: what was tested"). Run them
   when a change touches the lock files, `internal/sys` or build
   constraints.
 * Environments for tests and benchmarks live on local file systems only:

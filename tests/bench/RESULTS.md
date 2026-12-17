@@ -15,7 +15,7 @@ references in the write cursors, 2026-11-03), the first measurements on
 Linux x86-64 hardware and what changed for them (2026-11-03), then the new reference
 on macOS, Linux arm64 and OpenBSD (2026-11-02, preceded by why read
 transactions on Linux got slower with Go 1.27), then the final validation
-(2026-11-01) and what stage 3 (benchmarks and performance, `PLAN.md`) and
+(2026-11-01) and what stage 3 (benchmarks and performance) and
 stage 4 measured and changed, all against C 0.9.35.
 
 ## The sync with rlmdb `a790e921`: no regression; `MDB_WRITEMAP` (2026-12-12)

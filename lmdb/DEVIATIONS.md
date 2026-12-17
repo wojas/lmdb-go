@@ -1,655 +1,958 @@
-# Package lmdb: where it differs from lmdb-go v1
+# Differences from lmdb-go v1
 
-Package `lmdb` has the API of lmdb-go v1 (`github.com/bmatsuo/lmdb-go`,
-continued as `github.com/PowerDNS/lmdb-go` v1.9.4) and, for the LMDB 1.0
-data format, that of lmdb-go v2. Underneath is not the C library but
-`internal/engine`, a port to Go of rlmdb (the Rust rewrite of LMDB),
-which follows LMDB (Howard Chu, Symas Corporation) function by function
-and writes the same bytes as C LMDB 0.9 and 1.0. Behaviour is that of
-lmdb-go v1 on C LMDB except as listed here. What the engine does
-differently from C is in `internal/engine/PORTING.md` and in rlmdb's
-`KNOWN_C_BUGS.md` and `rlmdb-capi/DETAILS.md` ("Differences from C LMDB
-0.9.37"), whose decisions the port keeps.
+Package `lmdb` in rlmdb-go has the API of lmdb-go v1. lmdb-go v1 calls the
+C LMDB library. rlmdb-go has its own implementation of LMDB, ported from
+[rlmdb](https://github.com/wojas/rlmdb). This file lists where the two
+behave differently.
 
-## lmdb-go v1 bugs not kept
+Everything not listed here works as in lmdb-go v1.9.4, which contains
+C LMDB 0.9.35. The data files and lock files are the same, so programs on
+either package can use an environment at the same time.
 
-| Call | lmdb-go v1 on C | This package |
-|---|---|---|
-| `Txn.Del(dbi, key, nil)` on a `DupSort` database | Passed an empty value instead of `NULL`, so C looked for that value: `MDB_NOTFOUND`, or `MDB_BAD_VALSIZE` for a key whose values are in a sub-page or sub-DB. Nothing was deleted. | `nil` is C's `NULL`: all values of the key are deleted (`mdb_del` with `NULL` data). A non-nil empty slice is still an empty value. |
-| `Cursor.Get(nil, nil, GetMultiple)` on a key with a single value | C succeeds without touching `data`; v1 cleared its value buffer after every call and returned an empty slice. | The value itself, a page of one item, so that `WrapMulti(page, stride)` works for every key. (C's caller still holds the value from the preceding `MDB_SET`; that is what this returns.) |
-| `Cursor.Get` with `Txn.RawRead` after `FirstDup` or `LastDup` | C leaves the key unset; v1 made a slice of its NULL pointer and panicked. | Returns the current key and the value. |
-| `Cursor.PutMulti` with an empty page, or a stride below 1 | Stored one zero byte (stride 1), panicked otherwise (division by zero for stride 0). | `EINVAL`. A page that is not a multiple of the stride still panics, as documented. |
+In this file:
 
-## API additions
+- An error such as `EINVAL` or `NotFound` is an `*OpError` with that code.
+  Check for it with `IsErrnoSys`, `IsErrno` or `errors.Is`.
+- *Format 0.9* and *format 1.0* are the file formats of LMDB 0.9 and 1.0.
+- A link such as [row 57][57] leads to the entry of a C LMDB bug in
+  rlmdb's list of them. The entry has the details.
 
-* LMDB 1.0's data format, with lmdb-go v2's API: `Format`, `FormatUnknown`,
-  `V09`, `V10`, `SetDefaultFormat`, `Env.SetFormat`, `Env.Format`,
-  `Env.EngineVersion`, `EnvVersion`, `SniffFormat`, `ErrFormatConflict`,
-  `ErrFormatUnsupported`, `ErrInvalidFormat`, `ErrVersionUndetermined`,
-  `DefaultFormatEnvVar` (experimental as in v2: a stray value creates 1.0
-  files that 0.9 programs cannot open; it is rlmdb's
-  `RLMDB_DEFAULT_FORMAT` with rlmdb's values `0.9` and `1.0`, not v2's
-  `LMDBGO_DEFAULT_FORMAT`, and is read under the rules of rlmdb's
-  variables, see the next item), `PrevSnapshot`, and LMDB 1.0's error
-  codes (`Problem` ... `AddrBusy`).
-* Opt-in features and rlmdb's environment variables, with the API of
-  rlmdb's C library (`rlmdb.h`) in lmdb-go's style: `Features`,
-  `FeatureDefault`, `FeatureInfo`, `FeatureState` (`FeatureOff`,
-  `FeatureOn`, `FeatureFixed`), `Env.EnableFeature`,
-  `Env.DisableFeature`, `Env.FeatureEnabled`, `Env.SetReadEnvironment`,
-  `FeaturesEnvVar` (`RLMDB_FEATURES`), `IgnoreEnvVar`
-  (`RLMDB_IGNORE_ENV`), and rlmdb's error codes `UnknownFeature` and
-  `FeatureIsFixed`. A feature changes what this implementation does, never
-  what C can read; it is a setting of one `Env`, not stored in the files.
-  As in rlmdb's C library, `Open` reads the variables unless the program
-  calls `Env.SetReadEnvironment(false)` or `RLMDB_IGNORE_ENV` is set, and a
-  setuid or setgid process reads none; a feature name `Open` does not know
-  in `RLMDB_FEATURES` fails it with `UnknownFeature` before any file is
-  touched. `VersionString` lists the features of the build. The one
-  feature is rlmdb's `split-freelist` (off by default): a transaction that
-  frees more pages than one page of free-list record holds (about 500 at
-  4 KiB pages) saves them in several records of one page each instead of
-  one record that needs a contiguous run of pages, so that a big delete
-  does not grow the file or fail with `MapFull`. Such a commit takes a
-  higher ID than the transaction had (`Txn.ID` after `Prepare` reports
-  it), writes both meta pages, synchronously also with `NoMetaSync`, and
-  cannot be rolled back (`Rollback` returns `CantRollback`); the files
-  stay C's format (rlmdb's `docs/split-freelist.md`).
-* `Env.SetPageSize(int) error`: the page size of a new LMDB 1.0
-  environment (C 1.0's `mdb_env_set_pagesize`, rlmdb's
-  `rlmdb_env_set_pagesize`); `EINVAL` at `Open` for an LMDB 0.9 one.
-* `SharedLockingAvailable() bool` and `ErrNoSharedLocking`: see "Builds
-  without cgo".
-* `ErrTxnWrongThread`: see "Write transactions and threads".
-* `OpError.Unwrap`: `errors.Is` and `errors.As` see the errno of an
-  `*OpError`, so `errors.Is(err, NotFound)` holds. In v1 it was false;
-  `IsNotFound`, `IsErrno` and the other helpers work as before.
-* Two-phase commit, LMDB 1.0's `mdb_txn_prepare` and `mdb_env_rollback`
-  (rlmdb's `RwTxn::prepare` and `Environment::rollback`), for both
-  formats: `Txn.Prepare() error` and `Env.Rollback(id uintptr) error`.
-  lmdb-go v1 and v2 have neither (v2 only the error codes `TxnPending`
-  and `CantRollback`). `Prepare` does not end the transaction, so it works
-  in `Update`, `UpdateLocked` and `RunTxn`: the operation's return value
-  then decides between the commit and the abort. `Rollback` takes the
-  `uintptr` of `Txn.ID`. Where this differs from C 1.0 (rlmdb's
-  `KNOWN_C_BUGS.md` rows 61 to 64, `rlmdb-capi/DETAILS.md`):
-  * a transaction with nothing to write ends at `Prepare` as an empty
-    commit; `Commit` then returns nil (C's frees memory twice, row 61),
-    and `ID` returns 0, which no write transaction commits under, so it
-    says that nothing will be committed (C 1.0's `mdb_txn_id` and rlmdb
-    report the ID the transaction began with, which the next writer
-    commits under; `Rollback(0)` is always refused);
-  * a nested or read transaction cannot be prepared: `EINVAL`, and
-    nothing changes (C commits it into its parent, or ends it);
-  * `Rollback` returns `CantRollback`, writing nothing, while a read
-    transaction uses the snapshot (row 63), and for a second rollback in a
-    row also after an odd txnid (row 62, where C destroys the
-    environment); a failed meta page write puts the old page back whole
-    (row 64); a read-only environment gets `EACCES` (C goes `MDB_PANIC`);
-  * cursors of a prepared transaction are detached, not freed: their
-    operations fail with `EINVAL` (rlmdb's C API), `Close` works.
-* Incremental backups, LMDB 1.0's `mdb_env_incr_dump`, `mdb_env_incr_dumpfd`
-  and `mdb_env_incr_loadfd` (rlmdb's `Environment::incr_dump`,
-  `incr_dump_to_path` and `incr_load`), for LMDB 1.0 environments, in the
-  style of `Copy` and `CopyFD`: `Env.IncrDump(path string, txnid uintptr)
-  error`, `Env.IncrDumpFD(fd uintptr, txnid uintptr) error` and
-  `Env.IncrLoadFD(fd uintptr) error`, the txnid a `uintptr` as in
-  `Env.Rollback`. lmdb-go v1 and v2 have none of them. As in rlmdb's C API
-  (`rlmdb-capi/DETAILS.md`), an LMDB 0.9 environment gets `ENOTSUP`
-  (its pages record no txnid; no dump file is created), and a descriptor
-  that cannot be used gets the error of the first write or read (`EBADF`,
-  on Windows `ERROR_INVALID_HANDLE`): a dump with nothing to write
-  succeeds, as in C. Where this differs from C 1.0 (rlmdb's
-  `KNOWN_C_BUGS.md` rows 65, 66 and 72 to 74):
-  * the dump takes a page for a record only if its header names its own
-    position, with a txnid above the given one and at most the snapshot's
-    (overflow runs only if they end within the snapshot and the file), and
-    looks at every page position: C's walks from header to header through
-    free pages, so after a freed overflow run was partly reused it dumps
-    the old value's bytes as pages, steps over live pages or fails
-    (`EFAULT`, an endless loop; row 72). Elsewhere the dumps are C's bytes,
-    and C 1.0 loads this one's;
-  * the load writes each dump's meta pages after its data pages, each
-    step synced whatever `NoSync` says (C: the meta pages first, no sync;
-    row 65), so an interrupted load leaves the base's snapshot current;
-  * the load holds the writer lock, fails with `EBUSY` while a read
-    transaction pins a snapshot (of any process in the lock file; of any
-    `Env` of the file without one) or this `Env` has a write transaction,
-    holds this process's new transactions, `Env.Info` and `Env.Stat` back
-    until it is done, and
-    publishes the loaded snapshot in the lock file (C takes no lock and
-    leaves `mti_txnid` stale; row 65);
-  * the load reports malformed input: `EIO` for an input that ends inside
-    a page, the read error, `Corrupted` for an empty overflow run, a run
-    that starts at a meta page and a page past the map size of the
-    environment, its file and the dump (C stops quietly at a short header,
-    loops for ever inside a page, overruns its buffer, writes pages
-    anywhere; row 66);
-  * a short write of a meta page to the dump is continued (C takes it for
-    whole; row 73), and `IncrDump` does not set `NoSubdir` in the
-    environment's flags (C does, for good; row 74).
+Contents:
 
-## Behaviour that differs
+- [Before you switch](#before-you-switch)
+- [Builds and platforms](#builds-and-platforms)
+- [Opening an environment](#opening-an-environment)
+- [Environment flags](#environment-flags)
+- [Read transactions](#read-transactions)
+- [Write transactions and threads](#write-transactions-and-threads)
+- [Ending and closing](#ending-and-closing)
+- [Database handles](#database-handles)
+- [Cursors](#cursors)
+- [Writing](#writing)
+- [Errors and returned values](#errors-and-returned-values)
+- [Damaged files and C bugs](#damaged-files-and-c-bugs)
+- [Additions to the API](#additions-to-the-api)
+- [For maintainers: differences from rlmdb](#for-maintainers-differences-from-rlmdb)
+- [For maintainers: changed tests](#for-maintainers-changed-tests)
 
-* **Version.** `Version()` reports 0, 9, 90 and `VersionString()`
-  `LMDB 0.9.90: (lmdb-go, Go port of rlmdb; features: ...)`, with the
-  opt-in features of the build as rlmdb's version line lists them: the
-  0.9 series whose API
-  and default format this is, with a patch level above every C release so
-  that programs can tell the two apart (rlmdb's C library reports 0.9.85
-  for the same reason; 90 reads as "go"). v1 reported its bundled C
-  library (0.9.35). `Env.EngineVersion` reports the C release whose format
-  an environment matches: 0.9.37 or 1.0.3 (lmdb-go v2: the bundled
-  engine's `mdb_version`).
-* **Formats.** Both formats are read and written by one engine; v2 has two
-  C engines. As in v2, an existing file is opened in its format,
-  `SetFormat` asking for the other one is `ErrFormatConflict`, and a file
-  of lmdb-js's prerelease format (data version 2) is `ErrFormatUnsupported`.
-  A valid magic with another unknown data version is `MDB_VERSION_MISMATCH`
-  from `SniffFormat` and `Open` (as C's `mdb_env_read_header` and v2;
-  rlmdb's engine says `MDB_INVALID`). `PrevSnapshot` works for both
-  formats (v2's 0.9 engine refuses it with `EINVAL`), as in rlmdb.
-* **`PrevSnapshot`** follows C 1.0 and v2's 1.0 engine (the previous
-  snapshot until the first commit that writes; a writer must be alone,
-  `EnvBusy` otherwise, and keeps other processes out until then), without
-  C 1.0's bugs (rlmdb rows 67 to 71): the first commit publishes its own
-  ID, where C publishes the previous snapshot's, so that its commit is
-  invisible and the next one overwrites it; a `Readonly` environment that
-  shares the environment with other processes leaves the lock file alone
-  (its read transactions take the previous snapshot holding the writer
-  lock for a moment), where C publishes the previous snapshot's ID for
-  every process, whose next commit then overwrites the latest one; a
-  plain copy (`Env.Copy`) is a copy of the previous snapshot, where C's
-  names the latest commit but stops at the previous snapshot's end; a
-  handle that is closed holding the exclusive lock publishes the latest
-  snapshot for the processes that waited, where C leaves them the
-  previous one; and `Rollback` of the newest commit (the ID `Info`
-  reports plus one) ends the flag, as the first commit does, where C
-  keeps it and then reads the page the rollback wrote, which holds no
-  snapshot. With `NoLock` the environment has the data file to itself in
-  the process until its first commit (other opens of it: `EBUSY`). The
-  prepared transaction's `Commit` ends the flag, not its `Prepare`, as in
-  C. An incremental load (`IncrLoadFD`) that writes meta pages ends it
-  too, as a commit does (C 1.0's load leaves it, and the handle on the
-  snapshot before the loaded one), and an incremental dump (`IncrDump`,
-  `IncrDumpFD`) of a handle with the flag is one of the previous
-  snapshot, as its plain copy is (C 1.0's holds the latest commit's meta
-  page and pages, cut off at the previous snapshot's end; rlmdb row 72).
-* **Builds without cgo.** lmdb-go v1 did not build without cgo. Here only
-  the writer and reader-table locks shared with other processes are libc
-  objects (`internal/lockfile`). On Linux, Android, the BSDs, illumos and
-  Solaris they are reached through cgo: built without cgo (`CGO_ENABLED=0`, Go's default when
-  cross-compiling or without a C compiler), `Env.Open` without `NoLock`
-  returns `ErrNoSharedLocking` before touching the file system; `NoLock`
-  environments work, and so do the commands in `cmd/` only in a cgo build.
-  On macOS (and iOS) a build without cgo calls the semaphores in
-  libSystem directly and works fully. Windows builds need no cgo at all
-  (see Windows). `SharedLockingAvailable` says which kind of build is
-  running.
-* **`NoLock`.** Only the cross-process locking is removed: within the
-  process, write transactions are serialised and readers are tracked in an
-  in-memory table, so pages a live reader can see are never reused. C
-  leaves both to the caller. Any number of `NoLock` handles (`Env`s) may
-  open one data file in a process, as in C; they share that table and the
-  writer lock (rlmdb's rule), so a writer of any handle keeps the pages of
-  readers of every handle, and the writers of all handles exclude each
-  other. The shared state lives while one of the handles is open. So a
-  goroutine with a write transaction of one handle must not begin one in
-  another handle of the file, nor start a plain `Copy` of it: it would
-  wait for itself, as with two write transactions of one handle (C does
-  not serialise the handles' writers at all). As in C, a `NoLock` handle
-  neither reads nor changes an existing lock file, and nothing coordinates
-  it with other processes.
-* **One open per data file with a lock file.** A second `Open` of a data
-  file that a handle with a lock file has open fails with `EBUSY` (rlmdb;
-  C allows it, unsafely: closing one handle drops the other's record
-  locks), with or without `NoLock`, and so does an `Open` with a lock file
-  next to `NoLock` handles of the file (their readers would be invisible
-  to each other's writers), before it touches the lock file. This holds
-  for every name of the data file: the directory, the file itself with
-  `NoSubdir`, symlinks and hard links (the data file's device and inode;
-  rlmdb claims the path given and then the device and inode, which comes
-  to the same). The lock file is claimed the same way before it is locked,
-  so an `Open` that reaches the lock file of a handle of this process
-  under another name, or a data file that is such a lock file, fails with
-  `EBUSY` as well (C sets the table up again under the open handle's
-  readers); a descriptor of such a file that the failed `Open` or
-  `SniffFormat` opened stays open until that handle is gone, since closing
-  it would drop the handle's record locks. Across processes C's file names
-  apply: the lock file of a directory is `lock.mdb` in it, that of a
-  `NoSubdir` file its name plus `-lock`, so processes that open one data
-  file in different modes use two lock files and neither exclude each
-  other's writers nor see each other's readers, in C as here. Open an
-  environment in the same mode everywhere.
-* **Read-only handles before the first commit.** A read transaction of a
-  `Readonly` handle reads the snapshot `mti_txnid` names, also while it is
-  0, as read transactions of writable handles do. C's and v1's read-only
-  handles read the newest meta page while it is 0, which can be a first
-  commit in flight, one that failed, or one whose writer died before it
-  was published (rlmdb `KNOWN_C_BUGS.md` row 45). Such a reader sees an empty
-  environment there, txnid 0.
-* **0.9 pages below 2 KiB.** A 0.9 data file of pages below 2 KiB is
-  refused with `MDB_INVALID`, read-write and read-only (rlmdb row 48). C and
-  v1 open it (no 0.9 writer makes one; 511-byte keys do not fit its
-  nodes, a `DupFixed` page cannot hold two 511-byte items, and C writes
-  past its pages). LMDB 1.0 files keep their
-  range from 256 bytes.
-* **Damaged files, more of them refused.** A transaction on a snapshot
-  whose last page is below the meta pages, or the largest page number,
-  fails to begin with `MDB_CORRUPTED` (rlmdb row 49; a C writer overwrites a
-  meta page there). Over branch pages that share children (rlmdb row 50): a
-  cursor walk fails with `MDB_CORRUPTED` once it has stepped onto more
-  leaves in one direction than the snapshot has pages plus the pages its
-  write transaction allocated; walks of the free DB (page allocation,
-  `FreePages`, the compacting copy's count) fail at a key not larger than
-  the one before; `Txn.Drop` fails once its walk has visited, or its free
-  list holds, more pages than the snapshot has; and a commit whose free
-  list names a page twice fails. C and v1 walk such a tree for hours and
-  commit such a free list. A delete, overwrite or drop of a value on
-  overflow pages fails with `MDB_CORRUPTED` when the run's length reaches
-  past the end of the data file (rlmdb row 78; C puts that many pages on
-  the free list), and a write transaction refuses a page whose header
-  names another page number (rlmdb row 79; C frees the page the header
-  names). Sound files see no difference.
-* **`Open` while the last user closes.** Where the last user of an
-  environment removes its semaphores (macOS; OpenBSD, NetBSD and DragonFly),
-  an `Open` that finds them gone starts again with the exclusive probe, up
-  to 100 times, then fails with `ENOENT`. C and v1 fail with `ENOENT` at
-  once (rlmdb row 47). On Windows the kernel destroys the named mutexes
-  with the last user's handles, which it closes before it releases the
-  lock file: an `Open` that finds them gone starts again the same way,
-  where C fails with `ERROR_FILE_NOT_FOUND`.
-* **A lock file that is not one.** The first opener of an environment
-  sets up the lock file (`lock.mdb`, or the `-lock` file with
-  `NoSubdir`) only if it is empty, starts with the lock file's magic (of
-  either format) or is all zeros as far as the header goes; any other
-  file, for example one that `lock.mdb` is a symlink to by mistake, makes
-  `Open` fail with `MDB_INVALID`, read-write and read-only, and is left as
-  it is. C and v1 truncate it to the size of the reader table and write a
-  lock header over its start (rlmdb row 80). A symlink to a lock file
-  works as before.
-* **At most 1,048,576 named databases and reader slots.**
-  `SetMaxDBs` and `SetMaxReaders` beyond 1,048,576 (`1 << 20`) are
-  `EINVAL`. C and v1 take any count (v1 one that fits C's `unsigned
-  int`): C breaks above about 35 million databases, and every transaction
-  has a slot per database (rlmdb row 54); a lock file holds 64 bytes per
-  reader slot, 64 MiB at the limit and 256 GiB at four billion (rlmdb
-  row 60). An existing lock file with a larger table is still attached to
-  with the count its size gives, as in C.
-* **Ignored flags.** `FixedMap` and `NoMemInit` are accepted and ignored
-  (`Flags` reports them), as in rlmdb: the map is never at a fixed
-  address, and new pages are always zero-filled.
-* **`WriteMap`** writes through a writable map, as v1 on C does (rlmdb
-  `6ef6656`): a write transaction's dirty pages are pages of the map, a
-  commit writes the meta page through it and syncs both with `msync`
-  (`MapAsync`: asynchronously, as in C; `Sync(false)` too), and the data
-  file is extended to the map size (on Windows a 1.0 file, whose map is a
-  reserved view, grows with the pages written, as in C 1.0 and as
-  without the flag); the pages are C's with the flag, page
-  for page (a 0.9 environment spills the pages dirtied last, a 1.0 one
-  never spills). What differs from v1 on C (rlmdb's decisions): the data file
-  is never shortened when the map is smaller than it (C's `ftruncate`
-  shortens it, rlmdb `KNOWN_C_BUGS.md` row 57); a failed sync of the meta
-  page puts the previous meta page back in the map and makes the
-  environment unusable (`Panic`), where C leaves the new page (row 41);
-  pages taken for the first time are zero-filled where C leaves what the
-  map held (bytes nothing reads); the `msync` of a meta page starts on an
-  OS page, so 1.0 environments of pages smaller than the OS's commit with
-  the flag, where C 1.0 fails every synced commit (row 85); on Windows a
-  synchronous commit also flushes the file after the meta page, which C
-  0.9 does not (row 86); a write transaction never has two views of one
-  page: should a damaged free list hand it a page, or overflow run, that
-  overlaps one it already has, it fails with `Corrupted` where C would
-  write both through the same memory. C 1.0's upstream build aborts on an
-  assertion at some commits with the flag (row 84); the port and C 1.0's
-  release builds commit them. What the flag changes through the API is C's
-  (rlmdb `a3e2d28`): nested transactions are refused (`BeginTxn` with a
-  parent and `Txn.Sub` return `BadTxn`, C 0.9's code, and the parent
-  stays usable), `SetFlags` and `UnsetFlags` cannot change it (`EINVAL`),
-  a `Readonly` open drops it (`Flags` does not report it). `lmdb.h`
-  forbids mixing processes with and without the flag on one environment;
-  where a file's maps and its descriptors share one page cache (Linux,
-  macOS, the BSDs but OpenBSD, Windows) that works all the same, on
-  OpenBSD it does not, for C processes and for this port alike.
-* **Settings before `Open`** (as lmdb-go v2): `NewEnv` does not create the
-  environment; `SetMapSize`, `SetMaxReaders`, `SetMaxDBs`, `SetFlags`,
-  `SetFormat` and `SetPageSize` are kept for `Open`, and `Flags` before
-  `Open` reports the flags given to `SetFlags`. `SetMaxReaders(0)` is
-  `EINVAL` (C's check); `SetMaxReaders` and `SetMaxDBs` after `Open` are
-  `EINVAL`, as in C. A failed `Open` may be retried. Methods that need an
-  open environment return an error (not open, or already closed) where v1
-  passed a NULL handle to C and crashed or returned C's error.
-* **`Open` mode 0.** New files get mode 0644 (C would create them with
-  mode 0).
-* **Handles used after they ended.** A `Txn` used after `Commit` or
-  `Abort`, and a `Cursor` used after `Close` or after its transaction
-  ended, return `EINVAL` (as rlmdb's C API; v1 passed freed or NULL
-  pointers to C: `Cursor.Get` after `Close` panicked, most cursor
-  operations after the end of the transaction crashed, and a write cursor
-  of a committed transaction could write into the next one). `Commit` and
-  `Sub` of an ended `Txn` are `EINVAL` (v1's `Sub` began a new top-level
-  write transaction), `Abort` and `Close` are no-ops. A copy of a `Cursor`
-  value made before `Close` fails the same way and never touches the
-  cursor that reuses its memory. A nested `Txn` that is still active when
-  its parent commits or aborts ends with it (C commits or aborts it first
-  and frees it; v1's handle then pointed to freed memory, and its
-  finalizer aborted whatever transaction reused it): it fails the same
-  way, and its finalizer does nothing.
-* **Cursors that are not closed.** A cursor that is not closed keeps its
-  memory (about 2 KiB) until its transaction ends or is reset, also when
-  it is no longer reachable; then it drops its references to the map
-  (so that a cursor kept for `Cursor.Renew` holds no pointers into a map
-  that may be unmapped) and is garbage once unreachable. v1 freed a read
-  cursor that was not closed in a finalizer. Close the cursors that a
-  long-running read transaction opens.
-* **Cursors of a reset transaction.** `Txn.Reset` detaches the
-  transaction's cursors, as rlmdb's C API does (rlmdb `9f032fc1`): every
-  operation of such a cursor but `Renew` and `Close` returns `EINVAL`,
-  also after `Txn.Renew`, until `Cursor.Renew`, after which it starts
-  unpositioned; `Cursor.Txn` returns nil meanwhile (and once the cursor's
-  transaction has ended), `Cursor.DBI` the database handle. C and v1
-  return `BadTxn` (`EACCES` for writes) before `Txn.Renew` and, after it,
-  go on from pages of the old snapshot; `mdb_cursor_txn` keeps returning
-  the transaction. rlmdb's reason is a data race between renewing such a
-  cursor onto another transaction and the old transaction's next uses on
-  another thread.
-* **`Txn.ID`** is 0 while a read transaction is reset and after it ended
-  (the engine's `mdb_txn_id`, as rlmdb). C keeps the old snapshot's id in
-  a reset transaction, and v1 returned that (or its cached copy).
-* **`Cursor.Renew`** is `EINVAL` for a cursor of a write transaction, onto
-  a write transaction, and onto a transaction of another environment (C
-  does not check the last one and writes past its cursor).
-* **A parent of another environment.** `Env.BeginTxn` with a parent
-  transaction of another `Env` is `EINVAL` (rlmdb `0f5cc25a`). C, and v1,
-  begin a child that takes its state from the parent's environment and
-  its limits from the other one.
-* **Transactions that outlive `Env.Close`.** C requires every transaction
-  to end before `mdb_env_close` (v1 then used freed C memory). Here `Close`
-  stops new transactions and `Renew` (`EINVAL`), and a transaction that
-  outlives it can only end: every other method of the `Txn` and of its
-  cursors returns `EINVAL`, as for an ended transaction (`Reset` does
-  nothing, `ID` keeps its value), while `Abort`, `Commit` and the
-  finalizer end it. A read transaction keeps its snapshot protected until
-  it ends, so `RawRead` slices returned before `Close` keep their bytes
-  until then: the environment stays open underneath, with the
-  transaction's reader slot, the map, the process's liveness lock in the
-  lock file (so other processes' reader checks leave the slot alone), the
-  files and the registry entry, until the last such transaction (active
-  or reset) has ended, and is torn down then. Until that moment, opening
-  the same path again in this process fails with `EBUSY` with a lock
-  file; a `NoLock` handle opened meanwhile shares the closed one's reader
-  table. On Windows, where open files cannot be removed, the
-  environment's files can be removed only then. `Commit` of a write
-  transaction after `Close` aborts it and returns `EINVAL`. An operation
-  that began before `Close` finishes on the snapshot. `Close` waits for no
-  commit or copy: a commit in progress, and a copy that has taken its
-  snapshot, finish; a copy that has not fails with `EINVAL`.
-* **`SetMapSize` on an open environment** may run while read transactions
-  are active (they keep the map they began with); `EINVAL` while this
-  process has a write transaction, as in C.
-* **`MaxKeySize`** is 511 for LMDB 0.9 environments and follows from the
-  page size for LMDB 1.0 ones (1978 for 4 KiB pages); before `Open` 511,
-  or the 1.0 limit if 1.0 was requested with `SetFormat`.
-* **Write transactions and threads.** As in v1, a write transaction must
-  begin and end on one goroutine locked to its OS thread (`Update` does
-  that). The goroutine that begins one is pinned to its thread
-  (`runtime.LockOSThread`) until the transaction ends, also with `NoLock`;
-  an end on another thread leaves it pinned (its thread then ends with
-  it). rlmdb's C API refuses the two thread mistakes that make C wait for
-  ever (rlmdb `de5cb947`, `485e1314`, `eec91392`), and so does this
-  package:
-  * `BeginTxn` of a write transaction (no parent) on a thread that has a
-    write transaction of the same `Env` open returns `EDEADLK` (an
-    `*OpError` of `mdb_txn_begin`; an `Update` inside an `Update` is the
-    common case). C and v1 wait for ever (C with `MDB_NOLOCK` returns the
-    open transaction again). Read-only and nested transactions begin as
-    before; other threads wait.
-  * Where the lock file's writer mutex belongs to the thread that took
-    it, Linux, FreeBSD, illumos, Solaris and Windows, `Commit` on another
-    thread commits
-    nothing: the transaction ends as after a failed commit, and `Commit`
-    returns an error wrapping `ErrTxnWrongThread` and the mutex's error
-    (`EPERM`; Windows: `ERROR_NOT_OWNER`), so `errors.Is` finds either
-    and `IsErrnoSys(err, syscall.EPERM)` holds; it is not an `*OpError`.
-    `Prepare` on another thread returns the same error and leaves the
-    transaction open for its own thread. The mutex stays with the thread
-    that began the transaction until that thread exits, and the next
-    writer recovers it as from a dead writer. C and v1 commit and ignore
-    the failed unlock, and every later writer of any process waits for
-    ever. `Abort` there panics, as rlmdb's C API ends the process: it
-    cannot return an error, and aborting would leave the mutex held, so
-    every later writer of every process would wait for ever without a
-    word. It leaves the transaction open, so that its own thread can
-    still end it; C and v1 abort and leave the mutex held. The finalizer of an unreachable write
-    transaction still aborts it (on another thread): the mutex stays with
-    the beginning thread until it exits and is then recovered.
-  * `Rollback`, a plain `Copy` (`CopyFD`, and `CopyFlag` and
-    `CopyFDFlag` without `CopyCompact`) and `IncrDump` (`IncrDumpFD`),
-    which take the writer lock, return `EDEADLK` on a thread that has a
-    write transaction of the same `Env` open, as `BeginTxn` does there,
-    and create no file, as in rlmdb's C API (rlmdb `8078a0cc`). C waits
-    for ever with a lock file; with `MDB_NOLOCK` it copies and dumps, and
-    C 1.0's rollback undoes the snapshot the open transaction builds on.
-    On Windows with a lock file, whose writer mutex its owner may lock
-    again, C copies and dumps as with `MDB_NOLOCK`, and so do rlmdb and
-    this package there; `Rollback` is refused there too.
-    `IncrLoadFD` returns `EBUSY` while a write transaction of the `Env`
-    is open, on any thread, and the compacting copy takes no writer lock.
-  * Where rlmdb's C API returns `EDEADLK` to the thread that began such a
-    transaction, for its next write transaction, this package does not
-    (owner's decision, 2026-12-15): that thread's next write transaction
-    takes the mutex it still holds as C does (on Linux and FreeBSD it
-    waits for ever). rlmdb names threads by a counter in thread-local
-    storage that no later thread gets; Go has only the ids of the lock's
-    C library (`pthread_self`, `GetCurrentThreadId`), which are reused
-    soon after a thread exits, so a stale id could refuse, or panic in,
-    an unrelated later thread that should take the mutex over from the
-    dead one. The kernel's thread ids (`gettid` on Linux, `thr_self` on
-    FreeBSD) are reused only much later and would mostly do, but reading
-    them on every write transaction was judged not worth it for now. The
-    check covers open transactions only.
-  * The threads are told apart by what the lock file's C library calls
-    them (`pthread_self`; Windows: `GetCurrentThreadId`), without a lock
-    file (`NoLock`) by the kernel's thread ids, which are not read on
-    OpenBSD, illumos and Solaris: there a second write transaction of a
-    `NoLock` environment on one thread waits for ever, as in C.
-  Semaphores (macOS, iOS, the other BSDs) belong to no thread: another
-  thread may end a write transaction there, and on Android, whose mutex is
-  not robust and which any thread unlocks, and with `NoLock`, as in C.
-  Go cannot unpin a goroutine from another one, so the goroutine that
-  began such a transaction stays pinned to its thread until it exits (its
-  thread then ends with it), and the pins of the goroutine that ended it
-  stay as they were.
-* **`ReaderList`.** `fn` gets one line per call, as C's message function.
-  `fn == nil` is `EINVAL` (v1: an `OpError` holding errno -1). Before
-  `Open` and with `NoLock` the text is `(no reader locks)` (C's output
-  without a lock file).
-* **Reader slots outlive read transactions.** lmdb-go opens every
-  environment with `MDB_NOTLS`, under which C claims a reader slot (under
-  the shared reader mutex) at each read transaction's begin and frees it
-  at the end. Here a read transaction that ends (`View`, `Abort`,
-  `Commit`) leaves its slot owned by the process and idle (`mr_pid` the
-  process, `mr_txnid` `(txnid_t)-1`), exactly as C's default TLS mode
-  leaves a thread's slot, and the next read transaction of the
-  environment reuses it without the mutex and without a cgo call. Idle
-  slots pin no snapshot (C's `mdb_find_oldest` ignores them), and other
-  processes' reader checks leave them alone while this process lives.
-  Other processes see them: `mdb_stat -r`, `mdb_reader_list` and
-  `ReaderList` print them with txnid `-`, and `Info().NumReaders` (the
-  table's high-water mark) counts them. At most `MaxReaders/4` slots (and
-  at most 64) are kept; when the table gets nearly full (a new slot in
-  its top quarter, or `MDB_READERS_FULL`) ending transactions release
-  their slots instead; closing the environment releases them all. A reused slot keeps
-  the thread id of the thread that claimed it (diagnostic only). See
-  `internal/engine/slotpool.go`.
-* **Finalizers.** `Env` and unmanaged `Txn`s have v1's finalizers. Cursors
-  have none: v1's freed the C cursor of a read transaction, and here
-  there is nothing to free. The finalizer of an unreachable nested `Txn`
-  does not run while its parent lives (v1's aborted the child on the
-  finalizer's goroutine, under the parent's user); the child ends with
-  the parent.
-* **Errors.** `Errno.Error` has LMDB 1.0's messages for 1.0's codes (C
-  0.9: "Invalid error code"). The `*OpError` values returned for
-  `MDB_NOTFOUND` by `Txn.Get` and `Cursor.Get` are shared; do not modify
-  them.
-* **Allocations.** `Txn.Get` and `Cursor.Get` with `RawRead` false copy
-  the value (and key) out of the map as v1 does, but `Cursor.Get` puts key
-  and value in one allocation (v1: two); the key's capacity ends at its
-  length, so appending to it never overwrites the value, but holding the
-  key keeps the value's memory alive. Read transactions and cursors reuse
-  the memory of ended ones (one small allocation each, for the handle).
-* **`Current` on a duplicate at the edge of a page** (a C bug, not
-  ported). Replacing a duplicate of a `DupSort` key with `Cursor.Put(...,
-  Current)`, C keeps the new item in the old one's place without checking
-  the keys of the tree above it. When the old item is the first one of a
-  page (and the new one has another size) or the last one of a page, the
-  new item can land where searches do not look: `GetBoth` no longer finds
-  it, and a later put can store duplicates out of order. C 0.9 and 1.0
-  have this; rlmdb fixes it the same way. In exactly these cases the item
-  is deleted and the new one put, as `Cursor.Del` followed by `Cursor.Put`
-  would; the file is then what C writes for those two calls. The same
-  holds for `Cursor.PutMulti(..., Current)` with a single value (C has the
-  same bug there); with two or more values it replaces the item in place
-  with each in turn, as C does. Every other replacement is C's, byte for
-  byte.
-* **`Current` with another key** (a C bug, not ported). `Cursor.Put(key,
-  val, Current)` and `Cursor.PutReserve(key, n, Current)` with a key other
-  than the one under the cursor (`lmdb.h` requires the same key; C never
-  checks) keep the cursor's key, for values of every size. C stores the
-  value under the old key where it overwrites it in place (a value of the
-  same size, or one that fits the overflow pages it replaces), and
-  otherwise writes the other key over the item at the cursor's position,
-  which leaves the database out of order: searches for the new key and
-  for keys around it can miss them (rlmdb `KNOWN_C_BUGS.md` row 58). A
-  key the database's comparator calls equal to the cursor's is that key,
-  and the other key still decides `BadValSize`, as in C. For a caller that
-  passes the cursor's key nothing changes; for another one the file is
-  the one C writes for the cursor's key.
-* **Moves after a failed search** (a C bug, not ported). A `Cursor.Get`
-  with `Set`, `SetKey` or `GetBoth` that does not find its key leaves the
-  cursor on the next key. If that key has duplicates, the next `Next`,
-  `Prev`, `NextDup`, `PrevDup` or `NextMultiple` enters them here with the
-  key's own duplicates: every one once, in order, and `Count` right. C
-  enters them with whatever the cursor's sub-cursor held before the
-  search: a record from before other cursors added duplicates to the key
-  (the count is the old one; after the duplicates' own tree split the walk
-  sees only part of them; where they had moved, C crashes), another key's
-  duplicates, which C returns under this key, or none (a new cursor: C
-  asserts); after a delete under the cursor C returns the first duplicate
-  twice (rlmdb `KNOWN_C_BUGS.md` row 59). Where C's state is right the
-  results are C's, and so is what `Count`, `GetCurrent`, `FirstDup` and
-  `LastDup` return right after the failed search (`EINVAL` on a key with
-  duplicates, as in C).
-* **Windows** (64-bit: x86-64, and arm64 by the same rules) follows
-  rlmdb's Windows port and C LMDB's `_WIN32` paths, without cgo
-  (`golang.org/x/sys/windows`): `SharedLockingAvailable` is true with and
-  without cgo, and the lock file is C's (named mutexes `Global\MDBr…`,
-  `Global\MDBw…`, `LockFileEx` on byte 0). As with v1 on C there, `FD`
-  returns and `CopyFD` takes a `HANDLE`, and a write transaction holds a
-  mutex that belongs to its thread (another thread's `Commit` gets
-  `ErrTxnWrongThread`, wrapping `ERROR_NOT_OWNER`). An LMDB 0.9 data
-  file opened for writing is as long as its map size (C 0.9 extends it
-  in order to map it), and is never shrunk: C 0.9 sets the length
-  outright, from a meta page it read before, which also shrinks a longer
-  file and can cut pages another process committed meanwhile (rlmdb
-  `KNOWN_C_BUGS.md` row 57); here the file is only extended, and, next to
-  other processes, holding the writer mutex, under which every commit is
-  made. An LMDB 1.0 file grows with its writes. Errors: LMDB's own errno values are Go's
-  `syscall` constants (`syscall.EINVAL`, ...), as v1's `error_windows.go`
-  made them from the C runtime's errno; system errors keep their Windows
-  error code (`syscall.Errno`, e.g. `ERROR_ACCESS_DENIED`, 5), where v1's
-  table read the codes 2, 5, 12, 13, 16, 22 and 28 as the errno of that
-  number (5 became `EIO`). `error_windows.go` is kept. `ReaderCheck`
-  clears the slots of a process that has exited even while some program
-  still holds a handle to it (C keeps them until the last handle closes:
-  rlmdb `KNOWN_C_BUGS.md` row 42). Tested on Windows x86-64, also with
-  `-race`, with C LMDB built with MinGW-w64 and rlmdb as the other side;
-  windows/arm64 builds and vets and has not run.
-* **FreeBSD, OpenBSD, NetBSD, DragonFly** (64-bit) follow rlmdb's BSD
-  support and C LMDB's selection there, with cgo for the locks as on
-  Linux. FreeBSD: Linux's robust process-shared mutexes in the lock file
-  (8 bytes there), `fdatasync`, with two rare races of C's left as they
-  are (rlmdb `KNOWN_C_BUGS.md` rows 81 and 82: the kernel destroys the
-  mutexes with the lock file's last mapping, so a process that attached
-  while the last user closed fails its locks with `EINVAL` until it opens
-  again; libthr finds a mutex by its address, so a lock file later mapped
-  at the same address uses the old mutex). OpenBSD, NetBSD, DragonFly: POSIX named
-  semaphores for LMDB 0.9 lock files, as on macOS (NetBSD's names are 14
-  characters, as C's), and for LMDB 1.0 lock files the SysV semaphore set
-  of C 1.0 (`semget(ftok(lockfile, 'M'))`), which tells the next writer
-  about one that died. The first opener of such a lock file takes over the
-  set at its key only if it has two semaphores and is the environment's:
-  the stale lock file names it (a process that died with the environment
-  open left it, whatever account it ran as) or the opener's account owns
-  it. Any other set fails the open with `EEXIST` and is left alone
-  (another program's set whose `ftok` key collides, a larger one, or
-  another account's set the lock file does not name), where C 1.0 and
-  rlmdb before `2fb635e` reset it (rlmdb `KNOWN_C_BUGS.md` row 46,
-  rlmdb `53dac33`). `MDB_FDATASYNC` is
-  `fsync`. On OpenBSD, which has
-  no unified buffer cache, every write to the data file is followed by
-  `msync(MS_INVALIDATE)` of the map, widened to whole OS pages where C's
-  call fails unnoticed (rlmdb `KNOWN_C_BUGS.md` row 39). The port builds and
-  vets for amd64 and arm64 (DragonFly: amd64), with and without cgo (the
-  cgo builds against each BSD's headers and C library:
-  `scripts/bsd-cc-check.sh`). FreeBSD 15.1 and OpenBSD 7.9 on arm64 are
-  tested, against C LMDB 0.9 and 1.0 built there; NetBSD, DragonFly and
-  amd64 have not run.
-* **Android, illumos, Solaris, iOS** (64-bit) follow rlmdb's support for
-  them and C LMDB's choices there. Android: Linux's process-shared
-  mutexes in the lock file, not robust (bionic has none; C turns
-  `MDB_USE_ROBUST` off there), so a writer that dies holding the writer
-  mutex leaves it locked, as on macOS; `MDB_FDATASYNC` is `fsync`.
-  illumos and Solaris: Linux's robust mutexes (24 bytes), and a 4-byte
-  `mr_tid` (`pthread_t` is an `unsigned int`). iOS: macOS's semaphores
-  and syncs. As on Linux, Android, illumos and Solaris take the locks
-  through cgo and have `NoLock` only without it. They are compile-checked
-  only (`PLAN.md`), not run.
-* **64-bit only.** lmdb-go v1 built and ran on 32-bit platforms with C
-  LMDB, whose 32-bit data files are a format of their own (the file
-  depends on `sizeof(size_t)`), not shared with 64-bit processes. This
-  implementation has only the 64-bit format, as rlmdb: a build for a
-  32-bit `GOARCH` (386, arm, mips, mipsle) fails with `undefined:
-  lmdb_requires_a_64_bit_platform` (`internal/format/arch_unsupported.go`).
-  64-bit big-endian targets (s390x, ppc64, mips64) build; s390x is tested
-  under emulation (QEMU user mode, with C peers built for it), ppc64 and
-  mips64 are not. Like C, files are in the host's byte order.
+## Before you switch
 
-## Tests of lmdb-go v1 that were changed
+A program that uses lmdb-go v1 correctly needs to know only this:
 
-lmdb-go v1's tests (`lmdb/*_test.go`, `lmdbscan`, `exp/lmdbsync`) run
-unchanged except:
+- rlmdb-go supports [64-bit platforms only](#64-bit-platforms-only).
+- On Linux and the BSDs you still [need cgo](#builds-without-cgo), unless
+  you open the environment with `NoLock`.
 
-* `lmdb/msgfunc_test.go` is gone with `msgfunc.go`: it tested the registry
-  that passed Go callbacks through C to `mdb_reader_list`.
-* `lmdb/val_test.go`, `TestVal`: the half that checked `getBytes`, a
-  zero-copy view of a C `MDB_val`, is gone; `getBytesCopy` is tested on a
-  Go slice.
-* `lmdb/txn_test.go`, `TestTxn_Reset_readonly_C_free`: checks that a read
-  transaction keeps its (pooled) state across `Reset` and `Renew` and
-  releases it in `Abort`, instead of the C memory of v1's value buffers.
-* `lmdb/env_test.go`, `lmdb_test.go`, `txn_test.go`: `Env.Open` gets
-  `testFlags(flags)`, which adds `NoLock` in a build without shared
-  locking (Linux without cgo), or with `LMDB_TEST_NOLOCK=1`, to run the
-  suite on `NoLock` in any build;
-  `TestEnv_ReaderList` needs a lock file and skips then.
-  (`testflags_test.go` is new.)
-* `internal/lmdbtest.NewEnv` adds `NoLock` in a build without shared
-  locking (`lmdbscan`'s tests use it).
-* `lmdb/env_test.go`, `clean`: on Windows, removing the environment's
-  directory is retried for up to five seconds (with a garbage
-  collection), since a transaction that outlives `Close` keeps the files
-  open until a finalizer ends it (`TestTxn_finalizer`).
-* `exp/lmdbsync` tests: `newEnv` takes the `*testing.T` and skips without
-  shared locking unless the test asks for `NoLock` (with `NoLock`, `lmdbsync.Env`
-  serialises its own transactions, which changes what those tests check;
-  its handler runner deadlocks there by design); `TestNewEnv`,
-  `TestEnv_Open` and `TestResize` skip without shared locking.
-  `TestResize` names its helper program with `.exe` on Windows (`exec`
-  refuses a file without an executable extension there).
+A program that breaks the rules of LMDB may behave differently. Mistakes
+that make v1 wait for ever, crash or damage data mostly return an error
+here. Examples are [opening an environment
+twice](#one-env-per-data-file-in-a-process), an
+[`Update` inside an `Update`](#a-second-write-transaction-on-one-thread),
+and [using a transaction after it ended](#handles-used-after-they-ended).
 
-lmdb-go v2's tests for the format API (`sniff_test.go`, `version_test.go`,
-`preopen_test.go`) run with `Open` through `testFlags`, and
-`TestEnv_PrevSnapshot` expects the previous snapshot for LMDB 0.9 as
-well (v2: `EINVAL`). Tests of
-what this package does differently are in `port_test.go`.
+## Builds and platforms
+
+### Builds without cgo
+
+lmdb-go v1 always needs cgo. rlmdb-go needs it only for the locks shared
+with other processes, and only on some systems:
+
+- **macOS and Windows:** not needed. Everything works without cgo.
+- **Linux, Android, the BSDs, illumos and Solaris:** needed to open an
+  environment with a lock file. Without cgo, `Env.Open` returns
+  `ErrNoSharedLocking` before it touches any file. Environments opened
+  with `NoLock` work.
+
+Go turns cgo off when you cross-compile and when it finds no C compiler.
+`SharedLockingAvailable` reports whether the program can use lock files.
+
+### 64-bit platforms only
+
+lmdb-go v1 also builds for 32-bit platforms. C LMDB has a different file
+format there, which 64-bit programs cannot read. rlmdb-go does not
+support it. A build for a 32-bit platform fails with `undefined:
+lmdb_requires_a_64_bit_platform`.
+
+### Version numbers
+
+In v1, `Version` and `VersionString` report the version of the C library,
+0.9.35. rlmdb-go reports 0.9.90. That is the 0.9 series, with a patch
+level above every C release, so that a program can tell them apart.
+
+`VersionString` also lists the optional [features](#features-and-environment-variables)
+of the build.
+
+### Windows: error codes
+
+v1 translates the error codes 2, 5, 12, 13, 16, 22 and 28 as if they came
+from the C runtime. Windows uses some of these numbers for other errors.
+For example, `ERROR_ACCESS_DENIED` (5) becomes `syscall.EIO`.
+
+rlmdb-go returns the Windows code of a system error unchanged. Errors that
+LMDB itself returns are still `syscall.EINVAL`, `syscall.EACCES` and so on.
+
+### Windows: length of the data file
+
+A format 0.9 file that is open for writing is as long as its map size, as
+in v1. But C LMDB also shortens a file that is longer than the map. This
+can cut off data that another process has committed, or make `Open` fail
+([row 57][57]). rlmdb-go never shortens the file.
+
+### Windows: `ReaderCheck`
+
+`ReaderCheck` clears the slots of a process that has exited, also while
+some program still holds a handle to that process. C LMDB waits until the
+last handle is closed ([row 42][42]).
+
+### OpenBSD: reads after writes
+
+On OpenBSD, a program must refresh its memory map after it writes to the
+file. rlmdb-go always does. C LMDB 0.9.35, the version in lmdb-go v1.9.4,
+does not, so v1 can read old data there. C LMDB 0.9.37 does it, but not
+for pages smaller than those of the system ([row 39][39]).
+
+If you share an environment with a C program on OpenBSD, that program
+needs LMDB 0.9.37 or 1.0.3, or later. After a write by an older version,
+all processes that use the environment can read old data.
+
+### OpenBSD, NetBSD and DragonFly: semaphores of format 1.0
+
+For format 1.0, LMDB uses a SysV semaphore set on these systems. Another
+program can have a set with the same key. C LMDB 1.0 resets that set and
+uses it. With rlmdb-go, `Open` returns `EEXIST` and leaves the set alone
+([row 46][46]).
+
+A set that another account left behind can cause the same error. Remove
+it with `ipcrm`.
+
+## Opening an environment
+
+### One `Env` per data file in a process
+
+LMDB does not allow a process to open an environment twice. v1 does not
+check this. Closing one `Env` then drops the file locks of the other, and
+other processes can overwrite data that is still in use.
+
+In rlmdb-go, the second `Open` returns `EBUSY`. It notices other names of
+the same file too: symlinks, hard links, and the data file opened with
+`NoSubdir`. The same happens when the new environment would use a lock
+file that the process already uses. Share one `Env` in your program, or
+close the first one.
+
+A failed `Open` may leave a file descriptor open until the first `Env` is
+closed. Closing it earlier would drop the locks.
+
+Several `Env`s opened with [`NoLock`](#nolock) are allowed.
+
+### Files of LMDB 1.0
+
+With v1, opening a file of LMDB 1.0 fails with `Invalid`. rlmdb-go opens
+it. `Env.Format` reports the format of an open environment.
+
+In a format 1.0 environment:
+
+- `MaxKeySize` depends on the page size. It is 1978 bytes with 4 KiB
+  pages, instead of the 511 bytes of format 0.9. Before `Open`, it is the
+  limit of the format that a new environment would get.
+- `Txn.Drop` on the root database also deletes the named databases. It
+  returns `DBIsBusy` while a handle of one is open.
+- Encryption and page checksums are not supported. `Open` returns an error
+  for such a file.
+
+See [The LMDB 1.0 format](#the-lmdb-10-format) for how to create one.
+
+### Files that `Open` refuses
+
+- **Format 0.9 with pages smaller than 2 KiB:** `Invalid`. C LMDB opens
+  such a file, but its largest keys do not fit on the pages
+  ([row 48][48]). C LMDB does not create these files.
+- **Files of the LMDB prerelease in lmdb-js:** `ErrFormatUnsupported`.
+
+### A lock file that is not one
+
+If `lock.mdb`, or the `-lock` file with `NoSubdir`, is some other file,
+`Open` returns `Invalid` and leaves the file as it is. This can happen
+when `lock.mdb` is a symlink to the wrong file. v1 overwrites the start of
+that file ([row 80][80]).
+
+An empty file, or one that starts with zeros, is still set up as a lock
+file.
+
+### `Open` while the last user closes
+
+On macOS, OpenBSD, NetBSD, DragonFly and Windows, `Open` in v1 can fail
+when another process closes the environment at the same moment. The error
+is `ENOENT`, or `ERROR_FILE_NOT_FOUND` on Windows. rlmdb-go tries again,
+up to 100 times, before it returns `ENOENT` ([row 47][47]).
+
+### `Open` after a failed `Open`
+
+You may call `Open` again on the same `Env`. C LMDB allows only `Close`
+then.
+
+### `Open` with mode 0
+
+New files get mode 0644. v1 creates them with mode 0, so that nobody can
+open them.
+
+### Limits of `SetMaxDBs` and `SetMaxReaders`
+
+Both return `EINVAL` for more than 1,048,576. v1 accepts larger numbers:
+
+- With more than about 35 million databases, C LMDB breaks
+  ([row 54][54]).
+- The lock file holds 64 bytes per reader. It would be 256 GiB with four
+  billion readers ([row 60][60]).
+
+An existing lock file with more readers can still be used.
+
+### Methods before `Open` and after `Close`
+
+Methods that need an open environment return an error. v1 can crash there.
+This error is not always an `*OpError`.
+
+## Environment flags
+
+### `NoLock`
+
+In C LMDB, `NoLock` removes all locking. The program itself must allow
+only one writer at a time, and must make sure that no reader is active
+while data it reads is overwritten.
+
+In rlmdb-go, `NoLock` removes only the locking between processes. Inside
+the process, write transactions still wait for each other, and a writer
+never overwrites data that a reader can see.
+
+You can open one data file in several `Env`s with `NoLock`. They protect
+each other in the same way. This has two consequences:
+
+- A goroutine with a write transaction in one of these `Env`s must not
+  begin one in another `Env` of the same file. It must not start a plain
+  `Copy` there either. Both wait for ever.
+- An `Env` with `NoLock` and one with a lock file cannot have the same
+  file open in one process. The second `Open` returns `EBUSY`.
+
+As in v1, nothing protects the environment from other processes.
+
+### `WriteMap`
+
+`WriteMap` works as in v1, with these differences:
+
+- C LMDB shortens a data file that is longer than the map size. rlmdb-go
+  never shortens it ([row 57][57]).
+- If the sync at the end of a commit fails, rlmdb-go puts the previous
+  state back in the file. C LMDB leaves the failed commit there
+  ([row 41][41]). Later transactions fail with `Panic`, as in v1.
+- On Windows, a synced commit is on disk when `Commit` returns. With
+  C LMDB 0.9 it may not be ([row 86][86]).
+- Format 1.0 environments with pages smaller than those of the system work
+  with the flag. With C LMDB 1.0.3, their synced commits fail
+  ([row 85][85]).
+
+### Ignored flags
+
+`FixedMap` and `NoMemInit` have no effect. `Flags` still reports them. The
+map is never at a fixed address, and new pages are always filled with
+zeros.
+
+## Read transactions
+
+### Reader slots stay in the reader table
+
+A read transaction takes a slot in the reader table of the lock file. v1
+gives the slot back when the transaction ends. rlmdb-go keeps some slots
+for later read transactions, which then do not need the shared reader
+lock.
+
+You see these idle slots in `ReaderList`, and in `mdb_stat -r` of other
+processes. Their transaction ID is shown as `-`. The thread ID is that of
+the thread that first took the slot.
+
+Idle slots do not keep old data alive. An `Env` keeps at most a quarter of
+`MaxReaders`, and never more than 64. It gives them back when the table is
+nearly full, and when it is closed.
+
+### `SetMapSize` while read transactions are active
+
+`SetMapSize` on an open environment works while read transactions are
+active. They keep the map they began with. In v1, no transaction may be
+active.
+
+As in v1, it returns `EINVAL` while the `Env` has a write transaction. It
+also does so while a write transaction is waiting to begin, or while a
+plain copy is starting.
+
+### Read-only environments before the first commit
+
+In v1, a `Readonly` environment can read the very first commit of a new
+environment before that commit is complete. The commit may still fail.
+With rlmdb-go, it sees an empty environment, with transaction ID 0, until
+the commit is complete ([row 45][45]).
+
+### `Txn.ID` of a reset transaction
+
+`ID` returns 0 between `Reset` and `Renew`. v1 returns the ID from before
+the reset.
+
+### `ReaderList` with a nil function
+
+This returns `EINVAL`. v1 returns an `OpError` with the meaningless
+code -1.
+
+## Write transactions and threads
+
+The rule is the same as in v1. A write transaction must begin and end on
+one goroutine that is locked to its OS thread. `Update` takes care of
+this. What differs is what happens when a program breaks the rule.
+
+`BeginTxn` of a write transaction now also locks the goroutine to its
+thread itself, until the transaction ends.
+
+### A second write transaction on one thread
+
+A thread that has a write transaction open gets `EDEADLK` when it begins
+another one in the same `Env`. The common case is an `Update` inside an
+`Update`. In v1 this is a deadlock. With `NoLock`, v1 starts over in the
+open transaction, whose changes are lost.
+
+Use `Txn.Sub` for a nested transaction. Read transactions are not
+affected.
+
+On OpenBSD, illumos and Solaris, an environment opened with `NoLock` does
+not detect this. The second transaction waits for ever there.
+
+### Copies and rollbacks inside a write transaction
+
+These calls wait for the writer lock. On a thread that has a write
+transaction of the `Env` open, they return `EDEADLK` and create no file:
+
+- `Copy` and `CopyFD`, and `CopyFlag` and `CopyFDFlag` without
+  `CopyCompact`
+- [`IncrDump`, `IncrDumpFD`](#incremental-backups) and
+  [`Rollback`](#two-phase-commit)
+
+In v1 a copy waits for ever there, or succeeds with `NoLock`. A compacting
+copy does not need the lock, and works.
+
+There are two exceptions:
+
+- On Windows, with a lock file, copies and dumps work inside a write
+  transaction, as in C LMDB. `Rollback` returns `EDEADLK`.
+- On OpenBSD, illumos and Solaris, with `NoLock`, these calls wait for
+  ever.
+
+### `Commit` or `Abort` on another thread
+
+On Linux, FreeBSD, illumos, Solaris and Windows, the writer lock belongs
+to the thread that took it. No other thread can release it. v1 ends the
+transaction anyway, and the lock stays held. The next writer, in any
+process, then waits for ever.
+
+With rlmdb-go, on another thread:
+
+- `Commit` commits nothing. The transaction ends, its changes are lost,
+  and `Commit` returns `ErrTxnWrongThread`.
+- `Prepare` returns the same error. The transaction stays open for its own
+  thread.
+- `Abort` panics, because it cannot return an error. The transaction stays
+  open for its own thread.
+
+Check for the error with `errors.Is(err, lmdb.ErrTxnWrongThread)`. It also
+wraps the system's error, `EPERM` or on Windows `ERROR_NOT_OWNER`. It is
+not an `*OpError`.
+
+After a refused `Commit`, the lock stays held until the thread that began
+the transaction exits. The next writer then recovers it. Until then every
+writer waits, also one on that same thread.
+
+The finalizer still aborts a write transaction that your program lost. The
+lock is recovered in the same way, when the thread exits.
+
+On macOS, Android and the other BSDs, and with `NoLock`, another thread
+can end the transaction, as in v1. The goroutine that began it then stays
+locked to its thread until it exits.
+
+### `RawRead` in a write transaction
+
+`RawRead` has no effect in a write transaction. `Get` always returns copies
+there.
+
+In v1 the slices point into pages that the next write can change. If you
+pass such a slice to `Put`, v1 can store wrong data without an error.
+
+### A parent of another environment
+
+`BeginTxn` with a parent transaction of another `Env` returns `EINVAL`. v1
+begins a transaction that mixes the two environments.
+
+## Ending and closing
+
+### Handles used after they ended
+
+Using a transaction or cursor after it ended returns `EINVAL`. In v1 this
+can crash the program. A cursor of a committed write transaction can even
+write into the next transaction.
+
+This applies to:
+
+- a `Txn` after `Commit` or `Abort`
+- a `Cursor` after `Close`, or after its transaction ended
+- a copy of a `Cursor` value, after the cursor was closed
+
+`Abort` and `Close` do nothing then. `Cursor.Renew` still works for a read
+cursor whose transaction ended, as in v1.
+
+In v1, `Sub` on an ended write transaction began a new, independent write
+transaction. It now returns `EINVAL`.
+
+### Nested transactions that are still active
+
+When a parent transaction commits or aborts, an active nested transaction
+ends with it, as in v1. In v1, its `Txn` then points to freed memory, and
+the finalizer may abort an unrelated transaction. In rlmdb-go, the `Txn`
+counts as ended, and the finalizer does nothing.
+
+### Transactions that outlive `Env.Close`
+
+All transactions should end before `Close`. In v1, using one afterwards
+uses freed memory. With rlmdb-go it is safe, and the transaction can only
+end:
+
+- `Abort` works. So does `Commit` of a read transaction.
+- `Commit` of a write transaction aborts it and returns `EINVAL`.
+- All other methods, and those of its cursors, return `EINVAL`. But
+  `Reset` does nothing, and `ID` still returns the ID.
+- Slices that you got with `RawRead` stay valid until the transaction
+  ends.
+
+The environment stays open in the background until its last transaction
+ends, also if that transaction is reset. Until then:
+
+- Opening the same environment again in this process returns `EBUSY`. With
+  `NoLock`, it works.
+- On Windows, the files cannot be removed.
+
+`Close` does not wait. A read, commit or copy that is already running
+finishes. A copy that has not taken its snapshot yet fails with `EINVAL`.
+
+## Database handles
+
+### Handles of existing databases
+
+When you open an existing database, its handle is valid at once for all
+transactions. It stays valid when the transaction aborts. In v1, other
+transactions can use the handle only after the transaction has committed,
+and an abort closes it.
+
+This applies to `OpenDBI` in read and write transactions. The handle of a
+database that the transaction *creates* works as in v1.
+
+### A handle that is closed while in use
+
+After `CloseDBI`, a transaction that already used the handle gets `BadDBI`
+for it. In v1 that transaction can still read the database.
+
+### Flags of `OpenRoot` in a read transaction
+
+`OpenRoot` ignores its flags in a read transaction. In v1 they change how
+the transaction sees the root database, for example in `Txn.Flags`.
+
+### `Drop` in a nested transaction that aborts
+
+When a nested transaction deletes a database and then aborts, the handle
+works again in the parent. In v1 the handle stays closed. If the parent
+had changed the database, its commit fails with `BadDBI` ([row 20][20]).
+
+## Cursors
+
+### Cursors of a reset transaction
+
+`Txn.Reset` detaches the cursors of the transaction. They return `EINVAL`,
+also after `Txn.Renew`. Call `Cursor.Renew` to use one again. It then has
+no position. `Cursor.Txn` returns nil until then.
+
+In v1 such a cursor returns `BadTxn`, or `EACCES` for a write. After
+`Txn.Renew` it continues on old data, without an error.
+
+### `Cursor.Renew` with a transaction of another environment
+
+This returns `EINVAL`. v1 does not check it, and corrupts memory.
+
+### `GetMultiple` on a key with one value
+
+`GetMultiple` returns that value, as a page with one item. So
+`WrapMulti(page, stride)` works for every key. v1 returns an empty slice,
+or in some cases the values of the previous key ([row 27][27]).
+
+### The key of `FirstDup` and `LastDup`
+
+`Cursor.Get` returns the current key with the value. If the key has
+several values, v1 returns an empty key instead. With `RawRead` it panics.
+
+### Moves after a search that fails
+
+When `Set`, `SetKey` or `GetBoth` does not find its key, the cursor stays
+on the next key. If that key has several values, a following `Next`,
+`Prev`, `NextDup`, `PrevDup` or `NextMultiple` returns them in order, each
+one once. `Count` is right too.
+
+In v1 the result can be wrong: values of another key, only some of the
+values, or the first value twice. It can also crash ([row 59][59]).
+
+### Several cursors in a write transaction
+
+When one cursor changes a key, v1 can return wrong results from other
+cursors. rlmdb-go returns the right ones:
+
+- `Count` includes the values that another cursor added ([row 14][14]).
+- `Next` finds an item that was added after the last one, also if the
+  cursor was at the end before ([row 28][28]).
+- `Next` does not return the current value again after another item was
+  deleted ([row 29][29]).
+
+### `Count` past the end
+
+`Count` returns `NotFound` when the last search left the cursor past the
+end of the database. v1 returns a meaningless number ([row 5][5]).
+
+## Writing
+
+### `Txn.Del` with a nil value
+
+On a `DupSort` database, `Del(dbi, key, nil)` deletes all values of the
+key. This is what `mdb_del` does in C when the data is `NULL`.
+
+v1 passes an empty value to C instead. A `DupSort` database cannot contain
+empty values. So in v1 this call never deletes anything, and always
+returns `NotFound` or `BadValSize`.
+
+An empty slice that is not nil still means an empty value.
+
+### `PutMulti` with an empty page
+
+`PutMulti` returns `EINVAL` for an empty page, and for a stride below 1.
+v1 stores one zero byte when the stride is 1, and panics for most other
+strides. A page that is not a multiple of the stride still panics.
+
+### `Current` with another key
+
+With `Current`, the key that you pass must be the key under the cursor. If
+it is another one, rlmdb-go keeps the key of the cursor and stores the new
+value there. This applies to `Cursor.Put` and `Cursor.PutReserve`.
+
+v1 can write the other key in the wrong place. Searches then miss that key
+and others near it ([row 58][58]).
+
+### `Current` in a `DupSort` database
+
+When `Cursor.Put` with `Current` replaces one of several values of a key,
+v1 can store the new value where searches do not find it. Later writes can
+then store values out of order ([row 56][56]).
+
+In these cases rlmdb-go deletes the old value and inserts the new one. The
+same happens for `PutMulti` with a single value. Other cursors on the old
+value then move on.
+
+### `Current` on a cursor without an item
+
+`Cursor.Put` with `Current` returns `NotFound` when a failed search left
+the cursor past the end. v1 can return a wrong error or damage the page
+([row 13][13]).
+
+### Writes that are refused
+
+These writes can crash v1 or damage the data. rlmdb-go returns an error:
+
+- A value of another size in a `DupFixed` database: `BadValSize`
+  ([row 12][12]).
+- `PutReserve` in a `DupSort` database: `EINVAL` ([row 16][16]).
+- Any put in a database with `DupFixed` but not `DupSort`: `Incompatible`
+  ([row 17][17]).
+
+## Errors and returned values
+
+### `errors.Is` and `errors.As`
+
+`OpError` has an `Unwrap` method, so `errors.Is(err, lmdb.NotFound)`
+works. In v1 it is always false. `IsNotFound`, `IsErrno` and the other
+functions work as before.
+
+### Shared `NotFound` errors
+
+`Txn.Get` and `Cursor.Get` return the same `*OpError` value every time
+they find nothing. Do not change its fields.
+
+### Messages of LMDB 1.0's codes
+
+`Errno.Error` knows the messages of the error codes of LMDB 1.0. v1 says
+"Invalid error code".
+
+### Allocations
+
+`Cursor.Get` without `RawRead` copies the key and the value into one
+allocation. v1 makes two. If you keep the key, the memory of the value
+stays in use too. You can safely append to the key.
+
+Read transactions and cursors reuse the memory of earlier ones. Each needs
+one small allocation.
+
+## Damaged files and C bugs
+
+### Damaged files
+
+rlmdb-go detects more kinds of damage than C LMDB, and returns
+`Corrupted`. Files that are not damaged see no difference. Examples:
+
+- A transaction does not begin if the recorded end of the data is
+  impossible ([row 49][49]).
+- Cursors, `Drop` and compacting copies stop when parts of a tree are
+  linked more than once. C LMDB can walk such a tree for hours
+  ([row 50][50], [row 44][44]).
+- `Commit` fails if it would list a page as free twice ([row 50][50]).
+- Deleting or replacing a large value fails if its recorded length is
+  impossible ([row 78][78]).
+- A write fails on a page that contains the number of another page
+  ([row 79][79]).
+- With `WriteMap`, a write transaction fails if the list of free pages
+  gives it a page that it already has.
+
+### Other C bugs
+
+rlmdb does not copy the bugs of C LMDB, and rlmdb-go follows it. This file
+has the ones that a Go program is most likely to notice. The full list is
+rlmdb's [KNOWN_C_BUGS.md](https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md).
+The few entries marked **Ported** behave as in C LMDB.
+
+One more example: on macOS, when the last sync of a commit fails, all
+later transactions fail with `Panic`. In v1 the failed commit can become
+visible later ([row 41][41]).
+
+## Additions to the API
+
+This part says what is new. The documentation of each method has the
+details: `go doc github.com/PowerDNS/rlmdb-go/lmdb`.
+
+### The LMDB 1.0 format
+
+The API is that of lmdb-go v2. An existing file is opened in its own
+format. For a new one, call `Env.SetFormat(V10)` before `Open`, or
+`SetDefaultFormat(V10)` for the whole process.
+
+- `Format`, `FormatUnknown`, `V09` and `V10` name the formats.
+- `Env.Format` reports the format of an environment, and `SniffFormat`
+  that of a file.
+- `Open` returns `ErrFormatConflict` if the file has another format than
+  the one you asked for with `SetFormat`.
+- `Env.EngineVersion` returns an `EnvVersion`. It names the C release that
+  the environment is compatible with: 0.9.37 or 1.0.3.
+- `Env.SetPageSize` sets the page size of a new format 1.0 environment.
+  For format 0.9, `Open` then returns `EINVAL`. lmdb-go v2 does not have
+  this method.
+- The error codes of LMDB 1.0 are defined, from `Problem` to `AddrBusy`.
+- The other new errors are `ErrInvalidFormat`, `ErrFormatUnsupported` and
+  `ErrVersionUndetermined`.
+
+Compared with lmdb-go v2:
+
+- The environment variable for the default format is
+  `RLMDB_DEFAULT_FORMAT`, with the values `0.9` and `1.0`
+  (`DefaultFormatEnvVar`). It is not `LMDBGO_DEFAULT_FORMAT`. It is
+  experimental, as in v2.
+- [`PrevSnapshot`](#prevsnapshot) also works with format 0.9. In v2 it
+  returns `EINVAL` there.
+
+### `PrevSnapshot`
+
+This flag of LMDB 1.0 opens the environment as it was before the last
+commit. It works with both formats. v1 returns `EINVAL` for it.
+
+- With write access, the process must be the only user. Otherwise `Open`
+  returns `EnvBusy`. Other processes wait until the first commit.
+- The first commit that writes something ends the flag, and so does
+  `Rollback`. After a `Prepare`, it is the `Commit` that ends it.
+- An [incremental load](#incremental-backups) that changes the state also
+  ends the flag.
+- Plain copies and incremental dumps contain the previous state.
+- With `NoLock`, no other `Env` in the process can open the file until the
+  first commit.
+
+At the time of writing, with LMDB 1.0.3, C LMDB has bugs with this flag
+that can lose commits. rlmdb's
+[list of differences](https://github.com/wojas/rlmdb/blob/main/rlmdb-capi/DETAILS.md#diff-prevsnapshot)
+describes them.
+
+### Two-phase commit
+
+`Txn.Prepare` writes the changes of a transaction to disk without
+committing them. `Commit` or `Abort` then decides. `Env.Rollback(id)`
+undoes the last commit. Both work with both formats.
+
+`Prepare` does not end the transaction, so you can use it in `Update`. The
+return value of your function then decides between commit and abort.
+
+- If there is nothing to write, `Prepare` ends the transaction. `Commit`
+  then returns nil, and `ID` returns 0.
+- A nested or read transaction cannot be prepared. `Prepare` returns
+  `EINVAL` and changes nothing.
+- The cursors of a prepared transaction return `EINVAL`. You can still
+  close them.
+- `Rollback` returns `CantRollback` and changes nothing if `id` is not the
+  last commit, if a read transaction uses that commit, or if the commit
+  before it is no longer in the file. So it works only once in a row.
+- `Rollback` returns `EACCES` in a read-only environment.
+
+rlmdb's documentation lists the
+[differences from C LMDB 1.0](https://github.com/wojas/rlmdb/blob/main/rlmdb-capi/DETAILS.md#two-phase-commit-and-rollback).
+
+### Incremental backups
+
+`Env.IncrDump` and `Env.IncrDumpFD` write the pages that changed since a
+given transaction. `Env.IncrLoadFD` applies such a dump to a copy of the
+environment. They need format 1.0. With format 0.9 they return `ENOTSUP`
+and create no file.
+
+The dumps have the format of LMDB 1.0, which can load them.
+
+- The environment must not be in use during a load. `IncrLoadFD` returns
+  `EBUSY` while the `Env` has a write transaction, or while a read
+  transaction of any process is active. With `NoLock` it only sees the
+  transactions of its own process.
+- New transactions, `Info` and `Stat` of this process wait until the load
+  is done.
+- A load always syncs, also with `NoSync`. A load that stops early does
+  not make a half-loaded state current.
+- A damaged or cut dump gives an error, `Corrupted` or `EIO`. A dump that
+  is cut exactly between two pages cannot be detected.
+
+At the time of writing, with LMDB 1.0.3, the tools of C LMDB have bugs
+that make incremental backups unreliable. rlmdb's documentation lists the
+[differences from C LMDB 1.0](https://github.com/wojas/rlmdb/blob/main/rlmdb-capi/DETAILS.md#incremental-backups).
+
+### Features and environment variables
+
+rlmdb has optional features that C LMDB does not have. They are off by
+default, and C LMDB can still use the files. There is one at the moment:
+[`split-freelist`](https://github.com/wojas/rlmdb/blob/main/docs/features/split-freelist.md).
+It keeps large deletes from growing the data file.
+
+With it, a commit that frees many pages gets a higher transaction ID than
+the transaction had. Call `ID` after `Prepare` to get it. Such a commit is
+fully synced also with `NoMetaSync`, but not with `NoSync`. `Rollback`
+cannot undo it.
+
+Turn a feature on before `Open`, with `Env.EnableFeature`. The other
+functions are:
+
+- `Features` and `FeatureDefault` list the features and their defaults, as
+  `FeatureInfo` and `FeatureState`.
+- `Env.DisableFeature` and `Env.FeatureEnabled`.
+- The errors `UnknownFeature` and `FeatureIsFixed`.
+
+`Open` reads these environment variables:
+
+- `RLMDB_FEATURES` (`FeaturesEnvVar`) turns features on or off. `Open`
+  fails with `UnknownFeature` for a name it does not know.
+- `RLMDB_DEFAULT_FORMAT` (`DefaultFormatEnvVar`) sets the format of new
+  environments.
+
+What the program sets itself has priority. `Open` reads neither variable
+after `Env.SetReadEnvironment(false)`, if `RLMDB_IGNORE_ENV`
+(`IgnoreEnvVar`) is set, or in a setuid or setgid process.
+
+## For maintainers: differences from rlmdb
+
+rlmdb-go should behave like rlmdb and its C API, unless there is a good
+reason not to. This part records every remaining difference, with its
+reason. `internal/engine/PORTING.md` has the differences inside the
+engine.
+
+"rlmdb" below is its C API, as described in
+[DETAILS.md](https://github.com/wojas/rlmdb/blob/main/rlmdb-capi/DETAILS.md).
+
+### The API is that of lmdb-go
+
+These differences follow from keeping the API of lmdb-go v1 and v2:
+
+- `Open` returns `ErrFormatConflict` and `ErrFormatUnsupported`. rlmdb has
+  `MDB_VERSION_MISMATCH` and no separate error for lmdb-js files.
+- An unknown data version gives `VersionMismatch`, as in C LMDB and
+  lmdb-go v2. rlmdb returns `MDB_INVALID`.
+- There is no method for what lmdb-go never had, such as custom comparison
+  functions and `MDB_PREV_MULTIPLE`.
+- The version is 0.9.90, where rlmdb's library for format 0.9 reports
+  0.9.85. This tells the two apart. 90 reads as "go".
+- New files get mode 0644 for mode 0. rlmdb passes the 0 on, as C LMDB
+  does.
+
+### Results of `GetMultiple`, `FirstDup` and `LastDup`
+
+`GetMultiple` on a key with one value returns the value. `FirstDup` and
+`LastDup` return the key. rlmdb leaves the caller's variables unchanged, as
+C LMDB does. A C program still has the value or key from its previous call
+there. A Go program would get an empty slice.
+
+### `Abort` on another thread
+
+`Abort` panics and leaves the transaction open. rlmdb ends the process.
+Both do so because the function cannot return an error. Aborting anyway
+would leave the writer lock held, and every later writer would wait
+without any message. A panic can be recovered, and the right thread can
+still end the transaction.
+
+### The error of `Commit` on another thread
+
+`Commit` and `Prepare` return an error that wraps `ErrTxnWrongThread` and
+the error of the lock. On Windows that is `ERROR_NOT_OWNER`. rlmdb returns
+a plain `EPERM` everywhere. The named error says what went wrong.
+
+### The next write transaction after such a `Commit`
+
+After a refused `Commit`, the thread that began the transaction still
+holds the writer lock. rlmdb returns `EDEADLK` for its next write
+transaction. rlmdb-go lets it wait for the lock, as C LMDB does. On Linux
+and FreeBSD it waits for ever.
+
+rlmdb numbers the threads itself, in thread-local storage, and never uses
+a number twice. Go programs have no such storage. rlmdb-go uses the thread
+IDs of the C library, which are reused soon after a thread exits. An old
+ID could then refuse a write transaction of an unrelated new thread. The
+kernel's thread IDs are reused much later. The owner decided on 2026-12-15
+that reading them for every write transaction is not worth it for now.
+
+### `NoLock` on OpenBSD, illumos and Solaris
+
+With `NoLock`, rlmdb-go tells threads apart by the kernel's thread IDs. It
+does not read them on these systems. So the calls that should return
+`EDEADLK` wait for ever there. rlmdb uses its own numbers everywhere.
+
+### `Txn.ID` after an empty `Prepare`
+
+`ID` returns 0 when `Prepare` had nothing to write. rlmdb returns the ID
+that the transaction began with. The next writer commits under that ID. A
+program that passed it to `Rollback` could undo another transaction's
+commit. `Rollback(0)` is always refused.
+
+### `Prepare` of a nested or read transaction
+
+`Prepare` returns `EINVAL` and changes nothing. rlmdb commits and frees the
+transaction, as C LMDB 1.0 does. The changes of a nested transaction can
+only reach the disk with those of its parent, so there is nothing to
+prepare.
+
+### Idle reader slots
+
+rlmdb gives a reader slot back when the read transaction ends.
+rlmdb-go [keeps some](#reader-slots-stay-in-the-reader-table).
+Every `View` begins a new read transaction. Without this, each one would
+take the shared reader lock and call into the C library.
+`internal/engine/slotpool.go` explains why it is safe. The change is still
+to be proposed for rlmdb.
+
+### Incremental load next to a reset transaction
+
+With `NoLock`, rlmdb's load returns `EBUSY` while any `Env` of the file has
+a reset read transaction. In rlmdb-go the load goes on, and the
+transaction sees the loaded data after `Renew`. The idle reader slots that
+rlmdb-go keeps look like reset transactions, so they must not stop a load.
+The owner decided this on 2026-12-11.
+
+### Incremental load into a read-only file system
+
+A load into a read-only environment that has no lock file, because the
+file system is read-only, fails at the first write, with `EBADF`. An empty
+dump succeeds. rlmdb returns `EBUSY` for both. The owner kept this on
+2026-12-11, because C LMDB has the same error, and rlmdb too for a
+read-only environment with a lock file.
+
+### `Env.Close` with open transactions
+
+rlmdb leaves this undefined, as C LMDB does. Go programs can do it without
+noticing, because the finalizer of a lost transaction runs at any time. So
+rlmdb-go [keeps the environment open](#transactions-that-outlive-envclose)
+until then.
+
+### The parent of an active nested transaction
+
+While a nested transaction is active, every call on the parent returns
+`MDB_BAD_TXN` in rlmdb. In rlmdb-go, `Txn.Flags` on the parent still works,
+and a call with an invalid `DBI` returns `EINVAL`. C LMDB and lmdb-go v1 do
+the same. No reason for this is recorded.
+
+### `RawRead` in write transactions
+
+rlmdb returns pointers into the page also in a write transaction, as C LMDB
+does. To make it safe to pass them to a write, it first copies keys, and
+values up to 16 KiB. rlmdb-go
+[returns copies](#rawread-in-a-write-transaction) instead. This covers
+values of every size, and programs that keep a slice after a write. The
+owner decided this on 2026-12-17.
+
+### `SetMapSize` with several `NoLock` `Env`s
+
+`SetMapSize` returns `EINVAL` while a write transaction of this `Env` waits
+for one of another `Env` of the same file. rlmdb allows it, because it
+takes its locks in another order. `internal/engine/PORTING.md`, "Lock
+order", has the order used here.
+
+### Copies and the page cache
+
+rlmdb writes a copy around the system's page cache where it can, as C LMDB
+does. rlmdb-go writes it through the cache. The copy is the same.
+
+## For maintainers: changed tests
+
+The tests of lmdb-go v1 for packages `lmdb` and `lmdbscan` run unchanged,
+except for these:
+
+- `lmdb/msgfunc_test.go` is gone, with the code it tested. That code
+  passed Go callbacks through C.
+- `TestVal` no longer tests `getBytes`, which made a Go slice of C memory.
+- `TestTxn_Reset_readonly_C_free` checks the reused state of a read
+  transaction instead of C memory.
+- `Env.Open` gets its flags from `testFlags`. It adds `NoLock` in builds
+  without shared locking, and with `LMDB_TEST_NOLOCK=1`. A test that needs
+  a lock file is skipped then. `lmdbtest.NewEnv` adds `NoLock` in the same
+  builds.
+- On Windows, removing the directory of an environment is tried again for
+  up to five seconds. A transaction that outlives `Close` keeps the files
+  open.
+
+The tests of lmdb-go v2 for its format API use `testFlags` too.
+`TestEnv_PrevSnapshot` expects the flag to work with format 0.9, where v2
+returns `EINVAL`.
+
+The tests of what this file describes are mostly in `lmdb/port_test.go`
+and the other new test files of package `lmdb`. `tests/misuse` compares
+handles used after they ended with lmdb-go v1.
+
+[5]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-5
+[12]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-12
+[13]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-13
+[14]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-14
+[16]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-16
+[17]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-17
+[20]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-20
+[27]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-27
+[28]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-28
+[29]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-29
+[39]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-39
+[41]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-41
+[42]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-42
+[44]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-44
+[45]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-45
+[46]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-46
+[47]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-47
+[48]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-48
+[49]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-49
+[50]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-50
+[54]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-54
+[56]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-56
+[57]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-57
+[58]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-58
+[59]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-59
+[60]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-60
+[78]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-78
+[79]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-79
+[80]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-80
+[85]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-85
+[86]: https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md#row-86
