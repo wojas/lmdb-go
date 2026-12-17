@@ -1,42 +1,28 @@
-# Porting notes: rlmdb core -> internal/engine
+# Porting notes: rlmdb to Go
 
-Status of the engine port (PLAN.md). rlmdb sources: `rlmdb/src/core/*.rs`
-and `format/*`.
+How this port follows rlmdb. The main parts are:
 
-**Sync point: rlmdb `1863dfd5`** (its main with `EDEADLK` for rollback,
-plain copy and incremental dump on the thread of an open write
-transaction, which this port proposed; "Sync with rlmdb
-`387a1543..1863dfd5`" below).
-The previous sync points were `387a1543` (its main with the reference
-documents rewritten: `KNOWN_C_BUGS.md` one section per row,
-`rlmdb-capi/DETAILS.md` one section per difference from C,
-`COMPATIBILITY.md` one per promise; "Sync with rlmdb
-`a790e921..387a1543`" below: nothing to port, one fix found by checking
-its corrections), `a790e921` (its main with `MDB_WRITEMAP`
-writing through a writable map, ledger rows 78 to 86, the lock-file
-check, the write-cursor steps and its C API's thread and parent checks;
-the three "Sync with rlmdb `bd52132..a790e921`" sections below say which
-branch ported what), `bd52132` (its main with LMDB 1.0's
-two-phase commit, `MDB_PREVSNAPSHOT`, `MDB_WRITEMAP` with C's limits,
-incremental backups, the opt-in features with `split-freelist`, and the
-platforms Android, illumos and every Apple system; "Sync with rlmdb
-`c263389..bd52132`" below), `c263389` (its main with ledger rows 58 and 59,
-`MDB_CURRENT` keeping the cursor's key and moves after a failed search,
-and row 19's handles at a nested abort aligned with this port's fix), `7c60f17` (its main with the limits on
-databases and reader slots, ledger rows 53 to 60, and the Windows fixes
-of the file length and of the open race), `3a52745`
-(its main with the review-round fixes and the C references at the 0.9.37
-and 1.0.3 releases), `3df6995` (its main with the BSDs, Windows and
-big-endian testing) and `e48ebe0` (its main after the restructuring that made the
-repository root the Cargo workspace and vendored the C sources in
-`tests/lmdb-c`); the stages before were ported from `9ea2373`, whose
-`rust/` tree is `5a2ebd2` of the restructured history. The "Sync with
-rlmdb" sections below list what happened to each commit since; rlmdb's
-BSD commits up to `3df6995` are the BSD port's (branch `stage7-bsd`).
-rlmdb's two-phase commit (`328d805`, `49dc0d6`; "Two-phase commit"
-below) and LMDB 1.0's incremental backups (rlmdb's branch
-`t3/incr-dump`, merged in `d7ffad5`; "Incremental backups" below) were
-ported on their own branches before the rest of the sync to `bd52132`.
+* the [sync point](#sync-point), the rlmdb commit that the port matches,
+* the [file map](#file-map) and the [tests](#tests),
+* the [design decisions](#design-decisions-go-vs-rust) where Go differs
+  from Rust, and the [ledger](#ledger-deviations-from-c-and-rlmdb) of
+  deviations inside the engine,
+* [what was tested on each platform](#platforms-what-was-tested),
+* the history: one "Sync with rlmdb" section per sync, with what happened
+  to each rlmdb commit.
+
+Differences that a user of package `lmdb` can see are in
+`lmdb/DEVIATIONS.md`.
+
+## Sync point
+
+**rlmdb `1863dfd5`.** The section "Sync with rlmdb `387a1543..1863dfd5`"
+describes the last step.
+
+The port began at rlmdb `9ea2373`, whose `rust/` tree is `5a2ebd2` of
+rlmdb's restructured history. The sync points since then were `e48ebe0`,
+`3df6995`, `3a52745`, `7c60f17`, `c263389`, `bd52132`, `a790e921` and
+`387a1543`.
 
 ## File map
 
@@ -47,7 +33,6 @@ ported on their own branches before the rest of the sync to `bd52132`.
 | `lockregion.go` | `core/reader.rs` (interface only) | done |
 | `memlock.go` | `core/reader.rs` `LocalReaders`, `core/registry.rs` `LocalShared` | in-memory region: NoLock reader table, committed txnid and writer lock; test stand-in for the lock file |
 | `registry.go` | `core/registry.rs` | done (claims keyed by the data file and the lock file, see the ledger) |
-| `slotpool.go` | (none) | reader slots kept for reuse (not in rlmdb) |
 | `slotpool.go` | (none; C's TLS-mode slot reuse) | idle reader slots kept for the next read transaction |
 | `env.go` | `core/env.rs` | done |
 | `dbi.go` | `core/dbi.rs` | done |
@@ -611,6 +596,101 @@ counts of the API's hot paths are pinned by `lmdb/alloc_test.go`.
   (the differential test exercises the cursor-state ones with rlmdb's
   repairs of C's side).
 
+## Platforms: what was tested
+
+"The C tests" below are the `tests` module against C LMDB 0.9.37 and
+1.0.3, built on or for that platform. "The interop matrix" is rlmdb's,
+with the Go peer (`tests/gopeer/README.md` has the results).
+
+### Linux
+
+x86-64 and arm64, with glibc and with musl, with and without cgo. The C
+tests pass too. The interop matrix passes with glibc on both, and with
+musl on arm64.
+
+s390x, a big-endian system, is tested under QEMU emulation with glibc:
+
+```sh
+LINUX_TEST_IMAGE=golang:1.25-trixie LINUX_TEST_PLATFORM=linux/s390x \
+    scripts/linux-test.sh
+```
+
+Without a command, this runs the root module only. Both modules last ran
+on 2026-12-17, at `e6669f6`. The one failure was a bug in the page audit of
+`tests/gopeer`, which is fixed. Tests of recovery after a dead lock owner are skipped, because QEMU
+has no robust mutexes. ppc64 and mips64 build and are untested.
+
+### macOS
+
+arm64, and x86-64 under Rosetta, with and without cgo. The C tests pass on
+both, and the interop matrix on arm64.
+
+### Windows
+
+x86-64 on Windows 10, with Go 1.27 and the C programs built with
+MinGW-w64. Both modules pass, also with `-race`. The tests that depend on
+the file system ran on exFAT and on NTFS. The interop matrix passed on
+2026-11-03. arm64 builds and vets, and has not run.
+
+`go vet` of the `tests` module reports "possible misuse of unsafe.Pointer"
+in `tests/cgolmdb`. That is the pinned copy of lmdb-go v1, which is never
+edited.
+
+### FreeBSD
+
+15.1 on arm64, with Go 1.26 and the system's clang, on 2026-11-03. The
+root module passes with and without cgo. The C tests, then with C LMDB
+0.9.36 and 1.0, and the interop matrix pass, but for the results below.
+Later changes have not run there. Known results that are
+not bugs of this port:
+
+* rlmdb's `killed_writer` scenario did not count FreeBSD's locks as
+  robust. It then fails for C against C as well.
+* On two CPUs, the `--nosync` writer of `concurrent_writers_readers` can
+  fill the 512 MiB map while a reader is preempted. This happens with
+  readers of every implementation.
+* `-race` is not available on freebsd/arm64.
+
+### OpenBSD
+
+7.9 on arm64, with Go 1.26 and the system's clang, on 2026-11-02. The root
+module passes with and without cgo, and so do the C tests. Later changes
+have not run there.
+
+* After a failed write of the last meta page, a plain copy differs from
+  that of `mdb_copy` in that page, which no reader uses. C copies its
+  memory map, and this port, as rlmdb, reads the file
+  (`TestCopyAfterFailedMetaSync`).
+* `-race` is not available on openbsd/arm64.
+
+### NetBSD, DragonFly, and the other BSDs on x86-64
+
+Not run. `scripts/bsd-cc-check.sh` builds and vets both modules with cgo
+against the headers of each system. It also compares the lock-file layouts
+with those of C compiled for it. On macOS, the lock-file tests run the
+semaphores and layouts of these systems as far as macOS has them.
+
+To test one, use a VM with Go and the system's `cc`. Run `go test ./...`,
+build the C programs with `tests/cmd/build-c-oracles`, and run the `tests`
+module.
+
+### Android, illumos, Solaris and iOS
+
+Compile-checked only, by the owner's decision. Nothing has run there. The
+lock-file layouts are computed from C's declarations
+(`TestLayoutsPerPlatform`).
+
+* `android/arm64`: built without cgo. `shared_cgo.go` has not been compiled
+  against bionic, because there is no Android NDK here and zig has no
+  bionic. `android/amd64` links only with cgo.
+* `illumos/amd64` and `solaris/amd64`: built without cgo. There is no C
+  toolchain for them here, so `shared_cgo.go` has not been compiled.
+* `ios/arm64` and `ios/amd64`: both modules built with cgo against Xcode's
+  SDKs. Without cgo the libraries compile, but Go cannot link programs.
+
+rlmdb tests Android in a Termux container and illumos in an OmniOS VM. The
+same would work here.
+
 ## Sync with rlmdb `5a2ebd2..e48ebe0`
 
 The commits since the old pin (`9ea2373`, which is `5a2ebd2` in the
@@ -655,7 +735,7 @@ port's (`stage7-bsd`).
 | `9155a5d` | the NO_LOCK snapshot stress test reserves a 1 GiB map | ported together with the test (`TestNoLockReadersPinTheSnapshotTheyRead`), which came with `ade31f0` and was not ported then |
 | `2e5101f` | tests and the C page audit no longer assume a little-endian host | mirrored: `pagecmp` reads `mn_lo`/`mn_hi` in host order, the literal `mdb_cmp_cint` loops of both byte orders, the meta tests' field pokes, a byte-swapped magic is MDB_INVALID; the C page audit is rlmdb's (`cpeer check-freelist`, built from its sources). The s390x run found one engine bug here: `Page.OverflowPages` combined `mp_lower`/`mp_upper` as on little-endian hosts |
 | `8230c7c` | `scripts/linux-test.sh`: `LINUX_TEST_TARGET` runs the suites cross-built under QEMU | here `LINUX_TEST_PLATFORM=linux/s390x` (image `golang:1.25-trixie`) runs everything under QEMU; `LMDB_TEST_NO_ROBUST_MUTEX` for its `INTEROP_NO_ROBUST_MUTEX` |
-| `5773e0a` | nightly big-endian job; byte order documented | the docs (`README.md`, `lmdb/DEVIATIONS.md`, `internal/format/arch_unsupported.go`): tested on s390x under emulation; no CI here |
+| `5773e0a` | nightly big-endian job; byte order documented | the docs (`README.md`, this file, `internal/format/arch_unsupported.go`): tested on s390x under emulation; no CI here |
 | `56e5f45` | `diff_current_single_item` does not assume a little-endian host | covered by `pagecmp`'s host-order node fields |
 | `0bf0553`, `24571fa`, `bf7d115`, `a933f11` | Windows | Windows port (next section) |
 | `44ca757` | the cross route registers the VM's amd64 handler alongside QEMU | mirrored in `scripts/linux-test.sh`: missing handlers (QEMU's, Rosetta) are registered from a privileged holder container, never removed |
@@ -702,7 +782,7 @@ test named also passes on the code before this sync; the tests of
 | `26c2fc5` | OpenBSD's `getopt` messages and `mdb_stat -r` exit code | not applicable (no C-tool clones here; the tests here do not check `mdb_stat -r`'s exit code) |
 | `fd6b00a`, `4e8d5c5` | the mtest programs' `rand()` shim | not applicable (no mtest here) |
 | `27b108b` | the interop matrix runs on OpenBSD | rlmdb's harness; the Go peer runs in it as `Peer::External` |
-| `fc1d99a` | docs: OpenBSD tested by hand in a VM | not applicable (rlmdb's status; this port's is `PLAN.md` "The BSDs") |
+| `fc1d99a` | docs: OpenBSD tested by hand in a VM | not applicable (rlmdb's status; this port's is "Platforms: what was tested") |
 | `7de9dfb` | the Windows `maxreaders=-1` load case runs the C tool only | not applicable (no `mdb_load` here) |
 | `81cc892`, `0f902b4` | `Peer::External`, the scenario matrix with an external peer | rlmdb's harness; `tests/gopeer` is that peer |
 | `a1ec6cc` | ledger rows 51 and 52 | ledger above; row 52 as C (nothing to change) |
@@ -826,7 +906,7 @@ other branches'.
 | `0ce7b9af` | the incremental load records its meta pages as written when it writes the first, so a failed later write or last sync still publishes the snapshot the file holds; that sync honours `fail_next_meta_sync` | ported (`heldMetas.commit` sets `loaded.metas` before each write and calls `injectedMetaSyncError` after the last sync; `TestIncrFailedSyncAfterTheMetaPagesStillPublishesThem`, which fails without the change) |
 | `ed965a9a` | the NoLock handles of a file share the oldest-reader cache (`me_pgoldest`), which a load resets, so another handle's writer does not reuse pages a reader of an older loaded snapshot sees | already there in another form, kept by the owner's decision of 2026-12-11 (found by this port: `beginWrite` bounds the value by the snapshot the writer begins from; the ledger above); rlmdb's test ported (`TestIncrLoadBackToAnOlderSnapshotKeepsItsReadersPages`); it and `TestIncrLoadOfAnOlderHistoryKeepsReadersSafe` fail without the bound |
 | `5a10cd09`, `0109eaff`, `6af347ad`, `a092a70b` | a forked child that closes an inherited environment clears only its own reader slots (C's `getpid()` at the close, not the opener's pid) and leaves `mti_txnid` alone with `MDB_PREVSNAPSHOT`; tests and docs of a child that closes and opens again | not applicable: a Go program cannot fork and go on running Go code (the runtime's other threads do not survive `fork`; `syscall.ForkExec`, which `os/exec` uses, makes only raw system calls in the child before `exec`, never this package's code), so the process that closes is always the one that opened, and `Region.Close`'s comparison with the opener's pid is C's `getpid()` there |
-| `c9c60e0a` | FreeBSD: the steps in which a process waits to open while a holder with `MDB_PREVSNAPSHOT` closes are skipped (rows 81 and 82, "Ported": C's behaviour kept) | mirrored: `lmdb` `TestPrevSnapshotOthersWaitForTheFirstCommit` runs only its first part on FreeBSD, `tests/lockfile` `TestPrevSnapshotCWaitsForTheFirstCommit` its later parts only on Linux; rows 81 and 82 hold here as in rlmdb (the same libthr mutexes through cgo, no workaround); `lmdb/DEVIATIONS.md`'s FreeBSD entry names them. Not run on FreeBSD here (no VM for this branch) |
+| `c9c60e0a` | FreeBSD: the steps in which a process waits to open while a holder with `MDB_PREVSNAPSHOT` closes are skipped (rows 81 and 82, "Ported": C's behaviour kept) | mirrored: `lmdb` `TestPrevSnapshotOthersWaitForTheFirstCommit` runs only its first part on FreeBSD, `tests/lockfile` `TestPrevSnapshotCWaitsForTheFirstCommit` its later parts only on Linux; rows 81 and 82 hold here as in rlmdb (the same libthr mutexes through cgo, no workaround); C behaves the same, so `lmdb/DEVIATIONS.md` does not list them. Not run on FreeBSD here (no VM for this branch) |
 | `dba05305` | the C oracles carry a patch on Windows, 0.9 (`patches/0.9/0001`) and 1.0 (`patches/1.0/0004`), for the compacting copy's lost wake-up (row 83: both threads wait on one auto-reset event; `mdb_copy -c` and `cpeer copy --compact` could hang for ever) | the oracles build from rlmdb's tree, where the patches are applied, so `scripts/build-c-oracles.sh`, `scripts/build-c-writeops.sh` and `tests/cmd/build-c-oracles` need no change; `AGENTS.md` describes the 0.9 patch. The port's compacting copy (`copy.go`) has no writer thread, as rlmdb's. No test here skipped or worked around the hang. To be rerun on Windows with the oracles rebuilt from `a790e921` (`WINDOWS_ORACLES=1`): `tests/engine` (the compacting copies against `mdb_copy -c`), `tests/lockfile` and the interop matrix with the Go peer |
 | rows 41 and 57 of `KNOWN_C_BUGS.md` (text changed in `6ef66562` and the merges of `t3/implement-writemap`) | both rows now also describe `MDB_WRITEMAP`: a failed meta sync writes the old txnid back through the map (row 41), and C's `ftruncate` to the map size with the flag on Unix, which rlmdb does not port (row 57) | no change on this branch: the rows' decisions without the flag are unchanged and hold here as before (`commit.go`, `Env.extendForMap`); their `MDB_WRITEMAP` parts belong to the `MDB_WRITEMAP` port |
 | `4f9fc13d` | CI: the whole test suite on FreeBSD and OpenBSD, weekly; `COMPATIBILITY.md`, `docs/DETAILS.md` | not applicable (rlmdb's CI and docs; no CI here, and the BSD VMs are used by hand) |
@@ -945,7 +1025,7 @@ comment, `os/windows.rs`).
 | `0bf0553` | the OS layer on 64-bit Windows | ported without cgo (`golang.org/x/sys/windows`, ntdll for `NtCreateSection`, `NtMapViewOfSection`, `NtExtendSection`): `sys.MapData` (0.9 extended to the map size and mapped whole, since
 `be4f7b0` extended by the engine first, see the sync to `7c60f17`; 1.0 reserved section, `DataMap.CommitPages` where pages are taken from the end of the map, section extended to the file size), `Env.renewShortMap` for read-only maps of the file as it was, the files with C's sharing, `FILE_FLAG_WRITE_THROUGH` meta handle, copy target, file identity, `IsMissing`, registry key of an unresolvable directory; the lock file (`MutexNames`, `MutexHash`, `LockFileEx`, named mutexes, abandoned mutexes as dead owners, no pid locks, `OpenProcess` liveness with `SYNCHRONIZE`, `mr_tid` a `DWORD` at 12, `mti_format` `0x1` and `0x08138002`); rlmdb's Windows unit tests (`*_windows_test.go`) and the Windows layout, computed on every host |
 | `24571fa` | rlmdb-capi, tools, tests and interop on Windows | the parts that apply: the C oracles built with MinGW-w64 as interop/build.rs builds them (`tests/cmd/build-c-oracles`), `.exe` names (`coracle.Exe`), `scripts/windows-test.sh`; test expectations that differ on Windows (lock byte not writable through another handle, owner-death tests); rlmdb-capi and rlmdb-tools: not applicable |
-| `bf7d115` | CI workflow and docs | docs here (`PLAN.md`, `README.md`, `AGENTS.md`, `lmdb/DEVIATIONS.md`); no CI in this repository |
+| `bf7d115` | CI workflow and docs | docs here (this file, `README.md`, `AGENTS.md`, `lmdb/DEVIATIONS.md`); no CI in this repository |
 | `a933f11` | refer to `KNOWN_C_BUGS.md` rows 42 and 43 | the comments cite them |
 | `b3ed51e` | interop: argv[0] copies; CI temp directory on the local disk | not applicable (the harness is rlmdb's); run the tests with `TMP` on a local disk, as there |
 | `5d8bc38` | a compacting copy stops when it outgrows its source (row 44) | not Windows-specific: the engine sync's |
@@ -976,9 +1056,9 @@ the file comments of `internal/lockfile/layout.go` (the per-BSD table),
 | rlmdb | what | here |
 |---|---|---|
 | `e4a5ad9` | FreeBSD, OpenBSD, NetBSD and DragonFly with C's lock primitives (row 39) | ported: FreeBSD's robust mutexes (the cgo pair covers `linux \|\| freebsd`; `layout_freebsd.go`); named semaphores for 0.9 lock files on the other three (macOS's files shared: `sem.go`, `sem_cgo.go`, `-lrt` on NetBSD), NetBSD's 14-character names and 8-byte `dev_t` in the hashed struct (`semNamesV09`, `lockFileID`); the SysV set of 1.0 lock files (`SysVSemaphores`, `sysv.go`, `sysv_cgo.go`, `SysVKey` = rlmdb's `ftok_key`); the last user removes semaphores and the set (`removedByLastUser`); `MDB_FDATASYNC`, `MDB_DSYNC` and `madvise` per BSD; OpenBSD's `MDB_Invalidate` at rlmdb's three call sites (`Txn.invalidateMap`, `sys.DataMap.Invalidate`, widened to whole OS pages: row 39); rlmdb's tests (layouts and lock formats of every platform, names, the SysV protocol on macOS, `ftok` against libc in `tests/lockfile`, `data_map_invalidate`); the C API link lines and the interop lock-line helper: not applicable |
-| `bfef7e6` | CI and docs for the BSDs | docs here (`PLAN.md` "The BSDs", `README.md`, `AGENTS.md`, `lmdb/DEVIATIONS.md`); no CI in this repository |
+| `bfef7e6` | CI and docs for the BSDs | docs here (this file, `README.md`, `AGENTS.md`, `lmdb/DEVIATIONS.md`); no CI in this repository |
 | `12a6731` | the OpenBSD `msync` row is number 39 | the comments cite row 39 |
-| `1009bbd` | FreeBSD tested in rlmdb's CI | rlmdb's status; this port is tested on FreeBSD 15.1 and OpenBSD 7.9 arm64 (PLAN.md "The BSDs") |
+| `1009bbd` | FreeBSD tested in rlmdb's CI | rlmdb's status; this port is tested on FreeBSD 15.1 and OpenBSD 7.9 arm64 ("Platforms: what was tested") |
 
 Divergences from rlmdb on the BSDs (none changes a file):
 
@@ -1008,9 +1088,9 @@ run there.
 | rlmdb | what | here |
 |---|---|---|
 | `53dac33` (merged in `ad8b561`) | the SysV exclusive opener takes over the set its stale lock file names (row 46) | ported (`namedSet`, read before the table is reset; `checkReusable` checks the size first, then takes the set the lock file names, then one that passes the owner check, and turns that check's `EPERM` and `EACCES` into `EEXIST`); rlmdb's tests on macOS's SysV semaphores, with `notOwner` playing another account (`TestSysVCreateTakesOverTheSetTheLockFileNames`, `TestSysVCheckReusableRefusesAnUnnamedSetOfAnotherAccount`, `TestSysVNamedSetNeedsATableOfThisFormat`, the named case of `TestSysVCreateRefusesALargerSet`); not run on a BSD |
-| `8aab953`, `5923abb`, `b8ca2cb` (merged in `47cc32a`) | Android: plain process-shared mutexes (bionic has no robust ones; C turns `MDB_USE_ROBUST` off), `fsync` for `MDB_FDATASYNC`; bionic's `getopt` in the tools, the system libraries of `librlmdb.a`, Termux tests and CI | ported: `GOOS=android` builds the linux files, so `shared_cgo.go` leaves out `PTHREAD_MUTEX_ROBUST` and `pthread_mutex_consistent` under `__ANDROID__`, and `internal/sys/sync_android.go` (`fsync`) replaces `sync_linux.go`; the layout follows bionic's 40-byte, 4-byte aligned mutex through cgo (version 2: reader mutex at 20, `mti_format` `0x2c1e8002`, computed from C's declarations: `TestLayoutsPerPlatform`, `TestLockDesc`; `TestLayoutsMatchCompiledC` takes `android-arm64` and `android-amd64` probe objects, which no script here builds yet); the tests that need a robust mutex skip there (`robustMutexes` in `region_test.go`, `lmdb/recovery_linux_test.go`). Compile-checked only (PLAN.md "Android, illumos, Solaris, iOS"); the tools, the C library's link line, `termux-test.sh` and CI: not applicable |
-| `a9c055d` (merged in `5f60625`) | illumos and Solaris as C builds them: robust process-shared mutexes in the lock file (24 bytes), `pthread_t` an `unsigned int` (`mr_tid` 4 bytes at 12; `READER_TID`, `READER_TID_SIZE` follow `pthread_t`), Solaris's `pwritev`, no `O_DIRECT` for copies on Solaris; the tools, the C library's link line, OmniOS tests and CI | ported: the `solaris` build constraint covers illumos, so `shared_cgo.go` and `shared_nocgo.go` take `solaris` (cgo for the mutexes, `NoLock` only without it, as on Linux), `layout_solaris.go` (`hostPlatform` with a 4-byte `pthread_t`, `ReaderTID` 12, `ReaderTIDSize` 4; `layout_unix.go` is `unix && !solaris`), `internal/sys/sync_solaris.go` (`fdatasync`, `O_DSYNC`, `madvise`); the layouts, computed from C's declarations (`illumos` in `TestLayoutsPerPlatform`, `TestLockDesc`: version 1 reader mutex at 8, txnid at 32, version 2 reader mutex at 24 and `mti_format` `0x2ad72002`, readers at 128 in both; `TestLayoutsMatchCompiledC` takes `illumos-amd64` and `solaris-amd64` probe objects, which no script here builds yet); the robust-mutex tests count illumos and Solaris (`tests/lockfile`, `lmdb` `TestTxn_Commit_wrongThread`); `pwritev` and `O_DIRECT`: nothing to do (the commit gathers a run into one `pwrite` outside Linux, and copies are never opened with `O_DIRECT` here, "Design decisions"). Compile-checked only, without cgo (no illumos or Solaris C toolchain here; PLAN.md "Android, illumos, Solaris, iOS"); the tools, link line, OmniOS VM and CI: not applicable |
-| `8530349` (merged in `8d89e84`) | every Apple system built as macOS (`target_vendor = "apple"`: named semaphores, `F_FULLFSYNC`, `F_NOCACHE`); the SysV code of the macOS tests on macOS only (tvOS and watchOS have no `fork`) | Go has `darwin` and `ios` only, and `GOOS=ios` builds the darwin files, so iOS had macOS's locks and syncs already; one check named `darwin`: the `F_FULLFSYNC` after the meta page's `O_DSYNC` write (C's `__APPLE__` in `mdb_env_write_meta`) tested `runtime.GOOS == "darwin"`, false on iOS, now `sys.DSyncNeedsFdatasync` (`darwin` or `ios`). The SysV code stays in iOS builds (the SDK has `semget`; no iOS lock file uses it). Compile-checked: `ios/arm64` and `ios/amd64` vet, build and `go test -c` of both modules with cgo against Xcode's SDKs; without cgo the libraries compile (PLAN.md "Android, illumos, Solaris, iOS") |
+| `8aab953`, `5923abb`, `b8ca2cb` (merged in `47cc32a`) | Android: plain process-shared mutexes (bionic has no robust ones; C turns `MDB_USE_ROBUST` off), `fsync` for `MDB_FDATASYNC`; bionic's `getopt` in the tools, the system libraries of `librlmdb.a`, Termux tests and CI | ported: `GOOS=android` builds the linux files, so `shared_cgo.go` leaves out `PTHREAD_MUTEX_ROBUST` and `pthread_mutex_consistent` under `__ANDROID__`, and `internal/sys/sync_android.go` (`fsync`) replaces `sync_linux.go`; the layout follows bionic's 40-byte, 4-byte aligned mutex through cgo (version 2: reader mutex at 20, `mti_format` `0x2c1e8002`, computed from C's declarations: `TestLayoutsPerPlatform`, `TestLockDesc`; `TestLayoutsMatchCompiledC` takes `android-arm64` and `android-amd64` probe objects, which no script here builds yet); the tests that need a robust mutex skip there (`robustMutexes` in `region_test.go`, `lmdb/recovery_linux_test.go`). Compile-checked only ("Platforms: what was tested"); the tools, the C library's link line, `termux-test.sh` and CI: not applicable |
+| `a9c055d` (merged in `5f60625`) | illumos and Solaris as C builds them: robust process-shared mutexes in the lock file (24 bytes), `pthread_t` an `unsigned int` (`mr_tid` 4 bytes at 12; `READER_TID`, `READER_TID_SIZE` follow `pthread_t`), Solaris's `pwritev`, no `O_DIRECT` for copies on Solaris; the tools, the C library's link line, OmniOS tests and CI | ported: the `solaris` build constraint covers illumos, so `shared_cgo.go` and `shared_nocgo.go` take `solaris` (cgo for the mutexes, `NoLock` only without it, as on Linux), `layout_solaris.go` (`hostPlatform` with a 4-byte `pthread_t`, `ReaderTID` 12, `ReaderTIDSize` 4; `layout_unix.go` is `unix && !solaris`), `internal/sys/sync_solaris.go` (`fdatasync`, `O_DSYNC`, `madvise`); the layouts, computed from C's declarations (`illumos` in `TestLayoutsPerPlatform`, `TestLockDesc`: version 1 reader mutex at 8, txnid at 32, version 2 reader mutex at 24 and `mti_format` `0x2ad72002`, readers at 128 in both; `TestLayoutsMatchCompiledC` takes `illumos-amd64` and `solaris-amd64` probe objects, which no script here builds yet); the robust-mutex tests count illumos and Solaris (`tests/lockfile`, `lmdb` `TestTxn_Commit_wrongThread`); `pwritev` and `O_DIRECT`: nothing to do (the commit gathers a run into one `pwrite` outside Linux, and copies are never opened with `O_DIRECT` here, "Design decisions"). Compile-checked only, without cgo (no illumos or Solaris C toolchain here; "Platforms: what was tested"); the tools, link line, OmniOS VM and CI: not applicable |
+| `8530349` (merged in `8d89e84`) | every Apple system built as macOS (`target_vendor = "apple"`: named semaphores, `F_FULLFSYNC`, `F_NOCACHE`); the SysV code of the macOS tests on macOS only (tvOS and watchOS have no `fork`) | Go has `darwin` and `ios` only, and `GOOS=ios` builds the darwin files, so iOS had macOS's locks and syncs already; one check named `darwin`: the `F_FULLFSYNC` after the meta page's `O_DSYNC` write (C's `__APPLE__` in `mdb_env_write_meta`) tested `runtime.GOOS == "darwin"`, false on iOS, now `sys.DSyncNeedsFdatasync` (`darwin` or `ios`). The SysV code stays in iOS builds (the SDK has `semget`; no iOS lock file uses it). Compile-checked: `ios/arm64` and `ios/amd64` vet, build and `go test -c` of both modules with cgo against Xcode's SDKs; without cgo the libraries compile ("Platforms: what was tested") |
 | `9f2140d` | rlmdb-capi's README rewritten as a user guide, its details moved to `rlmdb-capi/DETAILS.md`; `os/unix.rs`: one comment's pointer to that file | the comment of rlmdb's `DataMap` has no counterpart here (`sys.DataMap` cites no rlmdb-capi document); this port's pointers to sections that moved follow (`AGENTS.md` sources of truth, `lmdb/DEVIATIONS.md`) |
 
 ## Sync with rlmdb `bd52132..a790e921`: write cursors, API safety
@@ -1083,7 +1163,8 @@ gone).
 | `2e837cb`, `5d13c04` | rlmdb-bench `--writemap`, `--baseline-writemap` | ported: `tests/bench` `lmdb-bench -writemap`, `-ab-writemap`, the Go benchmarks' `-lmdb.writemap`, through rlmdb's variable `LMDB_BENCH_WRITEMAP` |
 
 The decisions, row by row (rlmdb `KNOWN_C_BUGS.md`, `COMPATIBILITY.md`,
-`rlmdb-capi/DETAILS.md`), each also in `lmdb/DEVIATIONS.md`:
+`rlmdb-capi/DETAILS.md`). `lmdb/DEVIATIONS.md` has those that a caller can
+see:
 
 * Row 57: with the flag the data file is extended to the map size under
   the writer mutex (`extendForMap`) and never shortened, where C's
@@ -1151,27 +1232,8 @@ port cites ("Thread rule", "Transactions and threads") stay.
 
 ## Open items
 
-* `MemLock` doubles as the test stand-in for the lock file; the real
-  `internal/lockfile` is wired in at stage 2. Cross-process tests (C and
-  Go on one environment at once) need it.
-* x86-64 Linux is cross-compiled and vetted, not run (no emulated run
-  yet).
-* The read-only-file-system path (OpenLock returning nil) is exercised
-  only through NoLock.
-* Performance: see `tests/bench/RESULTS.md` (stage 3).
-* Windows: tested on x86-64, with `-race` and in rlmdb's interop matrix
-  with the Go peer (PLAN.md "Windows"); arm64 built and vetted, not run.
-  vet warns about `tests/cgolmdb` there (PLAN.md "Windows").
-* The BSDs: built, vetted and cross-compiled (`go test -c`) for amd64
-  and arm64 (DragonFly: amd64), with cgo against each BSD's headers too,
-  their lock-file layouts checked against C compiled for them
-  (`scripts/bsd-cc-check.sh`); FreeBSD 15.1 and OpenBSD 7.9 arm64
-  tested, the others not run (PLAN.md "The BSDs").
-* Android, illumos, Solaris and iOS: compile-checked only (PLAN.md
-  "Android, illumos, Solaris, iOS"); `shared_cgo.go` has not been
-  compiled against bionic or the C library of illumos or Solaris yet.
-* Big-endian: the root module and the tests module (C oracles built in
-  the container) pass on s390x under QEMU user emulation
-  (`LINUX_TEST_IMAGE=golang:1.25-trixie LINUX_TEST_PLATFORM=linux/s390x
-  scripts/linux-test.sh`), owner-death tests skipped (QEMU has no robust
-  futexes).
+* The FreeBSD and OpenBSD tests have not been repeated since early
+  November 2026.
+* The case of a read-only file system, where `OpenLock` returns nil, is
+  only tested with a stand-in for the lock file (`registry_test.go`).
+* Performance: see `tests/bench/RESULTS.md`.
