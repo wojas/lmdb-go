@@ -55,5 +55,7 @@ contributors to follow.
     errors from `go test`, `go vet`, or `golint`.
 
 By submitting a pull request for this project, you are asserting that you have
-the rights to provide it and agree to license your contribution under the BSD
-3-clause license (LICENSE.md) to this project.
+the rights to provide it and agree to license your contribution to this project
+under the license of the code it changes: the BSD 3-clause license (LICENSE.md)
+for the Go API, the OpenLDAP Public License (LICENSE.mdb.md) for the LMDB
+implementation underneath it.  COPYRIGHT lists which code is which.

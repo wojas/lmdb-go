@@ -210,3 +210,9 @@ derivative of LMDB through rlmdb, and the copy of LMDB's C sources in
 `tests/cgolmdb` are covered by the OpenLDAP Public License
 ([LICENSE.mdb.md](LICENSE.mdb.md)). [COPYRIGHT](COPYRIGHT) lists which
 parts fall under which license and the copyright notices they carry.
+
+This project is not affiliated with or endorsed by the OpenLDAP Project,
+Symas or the authors of LMDB. Please report problems with it here, not to
+them.
+
+The Go implementation of LMDB is developed with the help of AI tools.
