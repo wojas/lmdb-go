@@ -305,13 +305,22 @@ type node struct {
 	keyOff, dataOff int
 }
 
+// nodeLo and nodeHi are the offsets of MDB_node's mn_lo and mn_hi. C
+// declares the two fields in the other order on big-endian hosts.
+var nodeLo, nodeHi = func() (int, int) {
+	if le.Uint16([]byte{1, 0}) == 1 {
+		return 0, 2
+	}
+	return 2, 0
+}()
+
 // readNode reads node i; false if it does not fit in the page.
 func (w *walker) readNode(page []byte, i int) (node, bool) {
 	off := w.l.ptr(page, i)
 	if off < w.l.hdr || off+nodeSize > len(page) {
 		return node{}, false
 	}
-	lo, hi := uint64(rd16(page, off)), uint64(rd16(page, off+2))
+	lo, hi := uint64(rd16(page, off+nodeLo)), uint64(rd16(page, off+nodeHi))
 	n := node{
 		flags:  int(rd16(page, off+4)),
 		ksize:  int(rd16(page, off+6)),
